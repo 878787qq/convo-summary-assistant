@@ -33,3 +33,7 @@ desktop.ini
 bridge/node_modules/
 bridge/vendor/core/lib/
 bridge/*.log
+
+# 发布 token（默认放在 %USERPROFILE%\.tauri\github-token，别提交）
+github-token
+.github-token

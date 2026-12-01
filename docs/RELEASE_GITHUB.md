@@ -92,17 +92,50 @@ node scripts/make-latest-json.mjs --notes "本次更新：xxx；修复：yyy"
 
 ### 第 4 步：建 Release 并传两个资产
 
-**方式 A：网页**（最省事，适合每次发版）
+**方式 A：一键脚本**（推荐；建 Release → 传两个资产 → 自检可下载，一条命令到底）
+
+先一次性准备 token：<https://github.com/settings/tokens?type=beta> 新建 fine-grained token，
+Repository access 选 `Only select repositories` → `convo-summary-assistant`，
+Permissions → **Contents: Read and write**。把 token 存成一行文本：
+
+```
+C:\Users\Administrator\.tauri\github-token
+```
+
+之后每次发版，双击仓库根目录的 `publish-release.cmd`，或命令行：
+
+```bash
+cd /d/Users/Administrator/Downloads/convo-summary-assistant
+./publish-release.cmd                                  # 按 tauri.conf.json 的版本发
+./publish-release.cmd --dry-run                        # 只自检，不发请求
+./publish-release.cmd --notes "本次更新：xxx；修复：yyy"
+./publish-release.cmd --tag v0.4.1 --notes "..."       # 版本与 tag 不同名时
+```
+
+脚本会做这些事，任一步失败都会停下来并说明原因：
+
+1. 校验安装包、`.sig`、`latest.json` 三者版本与签名一致，打印 SHA256；
+2. 若该 tag 已有 Release，先删除再重建（可重复运行，不会留下两份资产）；
+3. 上传 `Convo Insight_x.y.z_x64-setup.exe` 与 `latest.json`；
+4. 等 `releases/latest/download/latest.json` 可匿名拉到，且版本号正确；
+5. 用 `Range: bytes=0-0` 探安装包真实体积，必须与本地一致；
+6. 若 GitHub 把资产名里的空格换成了点号导致地址 404，自动改写 `latest.json` 的 `url` 并重传。
+
+> 本机必须走代理，而 Node 24 的 `fetch` 默认不读 `HTTP_PROXY`；
+> 脚本会自动带 `NODE_USE_ENV_PROXY=1` 重启自身，不用手动设。
+> 另外 `curl` 直连会报「吊销功能无法检查证书是否吊销」，手动验证时加 `--ssl-no-revoke`。
+
+**方式 B：网页**（没有 token 时用）
 
 打开 <https://github.com/878787qq/convo-summary-assistant/releases/new>，填：
 
-- Tag：`v0.4.1`（点「Create new tag」）
+- Tag：选**已存在的** `v0.4.1`（不要点 Create new tag，同名会冲突）
 - 标题：`Convo Insight 0.4.1`
 - 说明：贴 `--notes` 里那段
 - 附件：拖入 `Convo Insight_0.4.1_x64-setup.exe` 和 `latest.json`
-- **不要勾 Pre-release**
+- **不要勾 Pre-release、不要存草稿**
 
-**方式 B：命令行**（装了 gh 并登录后）
+**方式 C：gh CLI**（装了 gh 并登录后）
 
 ```bash
 gh release create v0.4.1 \
@@ -115,7 +148,8 @@ gh release create v0.4.1 \
 
 ```bash
 # 看 latest.json 是否能匿名下载（必须能，否则客户端拿不到）
-curl -sL https://github.com/878787qq/convo-summary-assistant/releases/latest/download/latest.json
+# 本机 curl 走代理会报证书吊销错误，必须加 --ssl-no-revoke
+curl --ssl-no-revoke -sL https://github.com/878787qq/convo-summary-assistant/releases/latest/download/latest.json
 ```
 
 能返回 JSON 且 `version` 是新版本就对了。然后在**旧版软件**里点「检查更新」，
