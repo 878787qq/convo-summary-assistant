@@ -27,7 +27,7 @@ import PrivacySettings from './components/PrivacySettings';
 import SourceImportPanel from './components/SourceImportPanel';
 import SummaryViewer from './components/SummaryViewer';
 import TaskCenter from './components/TaskCenter';
-import UpdatePanel from './components/UpdatePanel';
+import AboutPanel from './components/AboutPanel';
 import WeChatExportPanel from './components/WeChatExportPanel';
 import WeChatFetchDialog, { type FetchImportSummary } from './components/WeChatFetchDialog';
 import { askWithLocalModel, formatCreateTaskAnswer, parseCreateTaskCommand, processRecord } from './services/hubService';
@@ -1136,7 +1136,7 @@ export default function App() {
               <h1 className="text-2xl font-semibold text-[#1F2937]">隐私与智能体设置</h1>
               <p className="mt-2 text-sm text-[#4B5563]">数据入口、处理位置、云端授权与脱敏规则集中管理</p>
             </div>
-            <UpdatePanel />
+            <AboutPanel />
             <DataBackupPanel
               records={records}
               summaries={summaries}

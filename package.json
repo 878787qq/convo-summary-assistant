@@ -19,6 +19,7 @@
     "build:web": "pnpm --filter @convo/web build",
     "tauri:dev": "pnpm --filter @convo/desktop tauri",
     "package:desktop": "node scripts/build-desktop-with-backup.mjs",
+    "release:log": "node scripts/release-log.mjs",
     "archive:desktop": "node scripts/archive-desktop-build.mjs",
     "package:web": "pnpm --filter @convo/web build",
     "test": "vitest run",

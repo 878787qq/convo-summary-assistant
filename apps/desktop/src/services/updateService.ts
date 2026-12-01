@@ -1,3 +1,9 @@
+/**
+ * 自动更新能力（当前 0.3.0 未启用）。
+ *
+ * 界面已改为「关于与版本」的手动替换说明，不再调用这里；
+ * 保留实现是为了将来解除版本与打包约束后，按签名自动更新方案直接接回。
+ */
 import { isTauri } from '@tauri-apps/api/core';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { check, type Update } from '@tauri-apps/plugin-updater';
