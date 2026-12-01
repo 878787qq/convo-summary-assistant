@@ -26,6 +26,7 @@ import KnowledgeChat from './components/KnowledgeChat';
 import ProcessingQueue from './components/ProcessingQueue';
 import PrivacySettings from './components/PrivacySettings';
 import ModelCloudPanel from './components/ModelCloudPanel';
+import SpeakerPage from './components/SpeakerPage';
 import { findExpired, loadPrivacySettings, savePrivacySettings } from './services/privacyPolicy';
 import { queueSummaryChange } from './services/syncRunner';
 import SourceImportPanel from './components/SourceImportPanel';
@@ -47,7 +48,7 @@ import {
   type AgentConversation,
   type AgentEntry
 } from './services/agentChatStore';
-import { buildInstantAnswer, type AgentAction, type AgentContext } from './services/agentActions';
+import { actionAvailability, buildInstantAnswer, type AgentAction, type AgentContext } from './services/agentActions';
 import {
   REMOTE_HELP,
   formatConversationReply,
@@ -97,6 +98,7 @@ import { sharedTasksPath, syncSharedTasks, writeSharedTasks } from './services/t
 const TAB_LABELS: Record<TabKey, string> = {
   workbench: '工作台',
   conversations: '会话与摘要',
+  speaker: '按人查发言',
   wechat: '微信本机导出',
   tasks: '任务中心',
   knowledge: '知识库问答',
@@ -1337,6 +1339,7 @@ export default function App() {
             onAsk={(text) => void askAgent(text)}
             onAction={(action) => void runAgentAction(action)}
             onOpenTab={openTab}
+            unavailable={actionAvailability(agentContext())}
           />
         ) : (
           <>
@@ -1456,6 +1459,19 @@ export default function App() {
               onAddTodo={handleAddTodo}
             />
           </div>
+        )}
+
+        {tab === 'speaker' && (
+          <SpeakerPage
+            records={records}
+            redactEnabled={redactEnabled}
+            onLocate={(conversationId, segmentId) => {
+              setSelectedId(conversationId);
+              setFocusedSegmentId(segmentId);
+              setTab('conversations');
+            }}
+            onToast={setToast}
+          />
         )}
 
         {tab === 'tasks' && (

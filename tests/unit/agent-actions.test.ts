@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_ACTIONS,
   AGENT_GROUPS,
+  actionAvailability,
+  actionUnavailableReason,
   buildInstantAnswer,
   findAgentAction,
   type AgentContext
@@ -89,5 +91,27 @@ describe('智能体功能栏', () => {
 
     const found = buildInstantAnswer(findAgentAction('batch-dir')!, context);
     expect(found.text).toContain('4 个导出目录');
+  });
+});
+
+describe('功能按钮的前置条件', () => {
+  it('没有货品清单时，打印动作不可用并说明原因', () => {
+    const empty = { ...context, goodsSessionCount: 0, goodsItemCount: 0 };
+    const print = findAgentAction('print')!;
+    expect(actionUnavailableReason(print, empty)).toContain('货品清单');
+    expect(actionAvailability(empty).print).toBeTruthy();
+  });
+
+  it('已有清单后打印动作恢复可用，其他动作不受影响', () => {
+    const available = actionAvailability(context);
+    expect(available.print).toBeUndefined();
+    expect(Object.keys(available)).toHaveLength(0);
+  });
+
+  it('按人查发言指向独立页面', () => {
+    const speaker = findAgentAction('speaker')!;
+    expect(speaker.tab).toBe('speaker');
+    const answer = buildInstantAnswer(speaker, context);
+    expect(answer.action).toMatchObject({ tab: 'speaker' });
   });
 });

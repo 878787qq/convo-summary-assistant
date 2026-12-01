@@ -39,7 +39,6 @@ const ACTION_ICONS: Record<AgentActionId, typeof FileText> = {
 const ACTION_BADGE: Partial<Record<AgentActionId, string>> = {
   'fetch-wechat': '需本机确认',
   goods: '需勾选',
-  print: '需勾选',
   'batch-dir': '需确认'
 };
 
@@ -156,10 +155,12 @@ interface AgentWorkspaceProps {
   onStartLlm: () => void;
   /** 自由输入：走完整的问答/指令处理。 */
   onAsk: (text: string) => void;
-  /** 右侧按钮：注入提示词并立刻执行。 */
+  /** 用户确认后真正执行（打开面板 / 拉目录 / 生成清单）。 */
   onAction: (action: AgentAction) => void;
   /** 回复里的「打开 X」：切到自己操作的对应页签。 */
   onOpenTab: (tab: TabKey) => void;
+  /** 前置条件不满足的动作：id → 禁用原因，界面据此置灰并说明原因。 */
+  unavailable?: Partial<Record<AgentActionId, string>>;
 }
 
 const QUICK_ACTIONS: AgentActionId[] = ['tasks', 'summary', 'goods'];
@@ -231,10 +232,14 @@ export default function AgentWorkspace({
   onStartLlm,
   onAsk,
   onAction,
-  onOpenTab
+  onOpenTab,
+  unavailable
 }: AgentWorkspaceProps) {
   const [draft, setDraft] = useState('');
+  /** 点了功能按钮但还没确认的动作：只填进输入框，等用户点「执行」。 */
+  const [pending, setPending] = useState<AgentAction | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const messages = conversation?.messages ?? [];
 
   useEffect(() => {
@@ -242,12 +247,52 @@ export default function AgentWorkspace({
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages.length, busy]);
 
+  /**
+   * 点功能按钮 = 把提示词填进输入框，**不执行**。
+   * 之前是「点完立刻弹窗」，用户还没确认就跳出界面，容易误解成误触。
+   */
+  const inject = (action: AgentAction) => {
+    if (unavailable?.[action.id]) return;
+    setPending(action);
+    setDraft(action.prompt);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    });
+  };
+
+  const runPending = () => {
+    if (!pending) return;
+    // 极少数情况：注入后货品清单被删了，这条动作已经不成立，别硬跑。
+    if (unavailable?.[pending.id]) {
+      setPending(null);
+      return;
+    }
+    const action = pending;
+    setPending(null);
+    setDraft('');
+    onAction(action);
+  };
+
+  const clearPending = () => {
+    setPending(null);
+    setDraft('');
+  };
+
   const submit = () => {
     const text = draft.trim();
     if (text === '' || busy) return;
+    if (pending && text === pending.prompt.trim()) {
+      runPending();
+      return;
+    }
+    setPending(null);
     setDraft('');
     onAsk(text);
   };
+
+  /** 输入框内容仍等于注入的提示词时，发送按钮就是「执行」。 */
+  const pendingReady = pending !== null && draft.trim() === pending.prompt.trim();
 
   return (
     <div className="animate-fade-up grid gap-5 xl:grid-cols-[minmax(0,1fr)_272px]">
@@ -258,7 +303,7 @@ export default function AgentWorkspace({
           </span>
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-semibold text-[#1F2937]">{conversation?.title ?? '新对话'}</p>
-            <p className="truncate text-[11px] text-[#9CA3AF]">右侧按钮点一下就地执行，不用等模型</p>
+            <p className="truncate text-[11px] text-[#9CA3AF]">右侧按钮先把话填进输入框，确认后再执行</p>
           </div>
           {!llmRunning && (
             <button
@@ -277,7 +322,7 @@ export default function AgentWorkspace({
             <div className="rounded-2xl border border-[#4F6BFF]/10 bg-white/55 p-4">
               <p className="text-sm font-semibold text-[#1F2937]">从这里开始</p>
               <p className="mt-1 text-xs leading-5 text-[#9CA3AF]">
-                右侧功能栏的按钮等于一句提示词 + 立即执行；也可以直接在下面打字问我。
+                右侧功能栏的按钮会把提示词填进输入框，你点「执行」才真正跑；也可以直接在下面打字问我。
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
                 {(['tasks', 'goods', 'bridge'] as AgentActionId[]).map((id) => {
@@ -287,7 +332,7 @@ export default function AgentWorkspace({
                     <button
                       key={id}
                       type="button"
-                      onClick={() => onAction(action)}
+                      onClick={() => inject(action)}
                       className="cursor-pointer rounded-full border border-[#4F6BFF]/18 bg-white px-3 py-1.5 text-xs text-[#4B5563] transition hover:border-[#4F6BFF]/40 hover:text-[#4F6BFF]"
                     >
                       {action.prompt}
@@ -313,6 +358,32 @@ export default function AgentWorkspace({
         </div>
 
         <footer className="border-t border-[#4F6BFF]/8 px-4 py-3">
+          {pending && (
+            <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-3 py-2">
+              <Zap size={13} className="shrink-0 text-[#B45309]" />
+              <span className="text-[11.5px] font-medium text-[#92400E]">待执行：{pending.label}</span>
+              <span className="text-[10.5px] text-[#B45309]/80">
+                已填入下方输入框，确认后才会真正执行
+              </span>
+              <div className="ml-auto flex shrink-0 gap-1.5">
+                <button
+                  type="button"
+                  onClick={clearPending}
+                  className="cursor-pointer rounded-lg px-2 py-1 text-[11px] text-[#92400E] transition hover:bg-[#F59E0B]/15"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={runPending}
+                  disabled={busy}
+                  className="cursor-pointer rounded-lg bg-[#F59E0B] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[#D97706] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  执行
+                </button>
+              </div>
+            </div>
+          )}
           <div className="mb-2 flex flex-wrap gap-1.5">
             {QUICK_ACTIONS.map((id) => {
               const action = AGENT_ACTIONS.find((item) => item.id === id);
@@ -321,8 +392,9 @@ export default function AgentWorkspace({
                 <button
                   key={id}
                   type="button"
-                  onClick={() => onAction(action)}
-                  className="cursor-pointer rounded-full bg-[#4F6BFF]/6 px-2.5 py-1 text-[11px] text-[#4F6BFF] transition hover:bg-[#4F6BFF]/12"
+                  onClick={() => inject(action)}
+                  disabled={Boolean(unavailable?.[action.id])}
+                  className="cursor-pointer rounded-full bg-[#4F6BFF]/6 px-2.5 py-1 text-[11px] text-[#4F6BFF] transition hover:bg-[#4F6BFF]/12 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   {action.label}
                 </button>
@@ -331,9 +403,15 @@ export default function AgentWorkspace({
           </div>
           <div className="flex items-end gap-2">
             <input
+              ref={inputRef}
               className={inputClass}
               value={draft}
-              onChange={(event) => setDraft(event.target.value)}
+              onChange={(event) => {
+                const next = event.target.value;
+                setDraft(next);
+                // 用户改了这句话，就不再算「那一条待执行动作」，避免误执行。
+                if (pending && next.trim() !== pending.prompt.trim()) setPending(null);
+              }}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.shiftKey) {
                   event.preventDefault();
@@ -348,9 +426,15 @@ export default function AgentWorkspace({
               type="button"
               onClick={submit}
               disabled={busy || draft.trim() === ''}
-              className="flex h-[42px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#4F6BFF] to-[#7C5CFF] px-4 text-sm font-semibold text-white shadow-[0_8px_20px_rgba(79,107,255,0.22)] transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50"
+              title={pendingReady ? '确认并执行这条动作' : '发送给智能体'}
+              className={`flex h-[42px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-4 text-sm font-semibold text-white shadow-[0_8px_20px_rgba(79,107,255,0.22)] transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${
+                pendingReady
+                  ? 'bg-gradient-to-r from-[#F59E0B] to-[#F97316]'
+                  : 'bg-gradient-to-r from-[#4F6BFF] to-[#7C5CFF]'
+              }`}
             >
-              <Send size={15} /> 发送
+              {pendingReady ? <Zap size={15} /> : <Send size={15} />}
+              {pendingReady ? '执行' : '发送'}
             </button>
           </div>
         </footer>
@@ -360,7 +444,7 @@ export default function AgentWorkspace({
         <div className="flex items-center gap-2 border-b border-[#4F6BFF]/8 px-4 py-3">
           <Zap size={14} className="text-[#F59E0B]" />
           <p className="text-sm font-semibold text-[#1F2937]">功能</p>
-          <span className="ml-auto text-[10px] text-[#9CA3AF]">点一下即执行</span>
+          <span className="ml-auto text-[10px] text-[#9CA3AF]">点一下填入对话框</span>
         </div>
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
           {AGENT_GROUPS.map((group) => (
@@ -369,14 +453,15 @@ export default function AgentWorkspace({
               <div className="mt-1.5 space-y-1">
                 {AGENT_ACTIONS.filter((action) => action.group === group).map((action) => {
                   const Icon = ACTION_ICONS[action.id];
-                  const badge = ACTION_BADGE[action.id];
+                  const blocked = unavailable?.[action.id];
+                  const badge = blocked ? action.blockedLabel ?? '未就绪' : ACTION_BADGE[action.id];
                   return (
                     <button
                       key={action.id}
                       type="button"
-                      onClick={() => onAction(action)}
-                      disabled={busy}
-                      title={action.prompt}
+                      onClick={() => inject(action)}
+                      disabled={busy || Boolean(blocked)}
+                      title={blocked ?? action.prompt}
                       className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-white/80 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#4F6BFF]/8 text-[#4F6BFF]">
@@ -399,7 +484,7 @@ export default function AgentWorkspace({
           ))}
         </div>
         <p className="border-t border-[#4F6BFF]/8 px-4 py-2.5 text-[10.5px] leading-4 text-[#9CA3AF]">
-          带黄标的动作会在本机弹出确认，不会仅凭一句话就删改数据。
+          点按钮只会把提示词填进对话框；执行前会再要你确认一次，不会仅凭一句话就删改数据。
         </p>
       </aside>
     </div>

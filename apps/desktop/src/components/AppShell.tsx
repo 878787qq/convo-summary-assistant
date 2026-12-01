@@ -13,18 +13,27 @@ import {
   Search,
   ShieldCheck,
   Smartphone,
+  UserRound,
   X
 } from 'lucide-react';
 import { cn } from '@convo/ui';
 import UiModeSwitch from './UiModeSwitch';
 import type { UiMode } from '../services/uiMode';
 
-export type TabKey = 'workbench' | 'conversations' | 'wechat' | 'tasks' | 'knowledge' | 'settings';
+export type TabKey =
+  | 'workbench'
+  | 'conversations'
+  | 'speaker'
+  | 'wechat'
+  | 'tasks'
+  | 'knowledge'
+  | 'settings';
 
 /** 页签清单：智能体模式的「功能页面」也复用它，避免两处各写一份。 */
 export const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: typeof LayoutDashboard }> = [
   { key: 'workbench', label: '工作台', icon: LayoutDashboard },
   { key: 'conversations', label: '会话与摘要', icon: MessagesSquare },
+  { key: 'speaker', label: '按人查发言', icon: UserRound },
   { key: 'wechat', label: '微信本机导出', icon: MessageSquareMore },
   { key: 'tasks', label: '任务中心', icon: ListTodo },
   { key: 'knowledge', label: '知识库问答', icon: BrainCircuit },

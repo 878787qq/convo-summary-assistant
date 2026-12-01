@@ -5,6 +5,7 @@
  * 这里把每一项摊开（正文文件、附件数、导出时间、是否已导入），逐项可勾选，
  * 还可以决定导入后是否自动生成摘要并同步；执行中就地把每一行的状态和进度显示出来。
  */
+import { Fragment } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -148,7 +149,9 @@ export default function ImportBatchDialog({
             >
               清空勾选
             </button>
-            <span className="text-[11px] text-[#9CA3AF]">同名目录只列一次；已导入过的仍可手动勾选重新导入。</span>
+            <span className="text-[11px] text-[#9CA3AF]">
+              同一对象每导出一次就多一个目录，导入时会自动合并成一条会话；已导入过的仍可手动勾选。
+            </span>
           </div>
         )}
 
@@ -158,12 +161,26 @@ export default function ImportBatchDialog({
               本机还没有可导入的导出目录。
             </p>
           )}
-          {items.map((item) => {
+          {items.map((item, index) => {
             const meta = statusMeta[item.status];
             const Icon = meta?.icon;
+            const previous = index > 0 ? items[index - 1] : undefined;
+            const startsGroup = !previous || previous.groupKey !== item.groupKey;
             return (
+              <Fragment key={item.id}>
+              {startsGroup && (
+                <div className="flex flex-wrap items-center gap-2 px-1 pt-1.5">
+                  <span className="text-[12px] font-semibold text-[#1F2937]">{item.groupLabel}</span>
+                  {item.groupCount > 1 ? (
+                    <span className="rounded-full bg-[#F59E0B]/12 px-2 py-0.5 text-[10.5px] text-[#B45309]">
+                      导出过 {item.groupCount} 次 · 合并为 1 条会话
+                    </span>
+                  ) : (
+                    <span className="text-[10.5px] text-[#9CA3AF]">1 个导出目录</span>
+                  )}
+                </div>
+              )}
               <label
-                key={item.id}
                 className={cn(
                   'flex cursor-pointer items-start gap-3 rounded-xl border bg-white/70 p-3 transition',
                   item.checked ? 'border-[#4F6BFF]/45 bg-[#4F6BFF]/5' : 'border-[#E5E7EB]',
@@ -180,6 +197,18 @@ export default function ImportBatchDialog({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="truncate text-sm font-medium text-[#1F2937]">{item.name}</span>
+                    {item.groupCount > 1 && (
+                      <span
+                        className={cn(
+                          'rounded-full px-2 py-0.5 text-[11px]',
+                          item.groupIndex === 1
+                            ? 'bg-[#4F6BFF]/10 text-[#4F6BFF]'
+                            : 'bg-[#F3F4F6] text-[#6B7280]'
+                        )}
+                      >
+                        {item.groupIndex === 1 ? '最新一次' : `较早快照 ${item.groupIndex}/${item.groupCount}`}
+                      </span>
+                    )}
                     {item.alreadyImported && (
                       <span className="rounded-full bg-[#F3F4F6] px-2 py-0.5 text-[11px] text-[#6B7280]">
                         已导入过
@@ -212,6 +241,7 @@ export default function ImportBatchDialog({
                   )}
                 </div>
               </label>
+              </Fragment>
             );
           })}
         </div>

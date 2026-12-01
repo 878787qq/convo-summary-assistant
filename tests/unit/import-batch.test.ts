@@ -60,6 +60,48 @@ const directories = [
 
 const records = [makeRecord('r1', '赵欣瑜', directories[0].path)];
 
+describe('批量导入：同一对象多次导出', () => {
+  const twice = [
+    {
+      name: '韩鑫昊_20261201_170847_acfee8',
+      path: 'C:////Exports////韩鑫昊_20261201_170847_acfee8',
+      textFile: '聊天记录.json',
+      mediaCount: 1,
+      modified: 1_700_002_000
+    },
+    {
+      name: '韩鑫昊_20261130_214157_c8a621',
+      path: 'C:////Exports////韩鑫昊_20261130_214157_c8a621',
+      textFile: '聊天记录.json',
+      mediaCount: 1,
+      modified: 1_700_001_000
+    },
+    {
+      name: '赵欣瑜_20261128_195611_1de77e',
+      path: 'C:////Exports////赵欣瑜_20261128_195611_1de77e',
+      textFile: '聊天记录.json',
+      mediaCount: 12,
+      modified: 1_700_000_000
+    }
+  ];
+
+  it('按对象名归组，组内最新的排第一', () => {
+    const items = buildBatchItems(twice, []);
+    expect(items.map((item) => item.groupKey)).toEqual(['韩鑫昊', '韩鑫昊', '赵欣瑜']);
+    expect(items.slice(0, 2).map((item) => item.groupIndex)).toEqual([1, 2]);
+    expect(items[0].groupCount).toBe(2);
+    expect(items[2].groupCount).toBe(1);
+    expect(items[0].name).toContain('20261201');
+    expect(items[1].name).toContain('20261130');
+  });
+
+  it('多次导出的每一项仍然可以单独勾选，默认都勾上', () => {
+    const items = buildBatchItems(twice, []);
+    expect(items.every((item) => item.checked)).toBe(true);
+    expect(pendingItems(items)).toHaveLength(3);
+  });
+});
+
 describe('批量导入：清单与进度', () => {
   it('已导入过的目录默认不勾选，其余默认勾选', () => {
     const items = buildBatchItems(directories, records);

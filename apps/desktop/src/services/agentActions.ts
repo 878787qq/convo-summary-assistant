@@ -1,8 +1,11 @@
 /**
- * 智能体界面右侧功能栏：按钮 → 提示词 → 立刻执行。
+ * 智能体界面右侧功能栏：按钮 → 提示词 → 用户确认 → 执行。
  *
- * 这里只放「提示词」和「确定性回答」两件纯逻辑，不碰 React 与 Tauri：
+ * 这里只放「提示词」「可用性」「确定性回答」三件纯逻辑，不碰 React 与 Tauri：
  * 点按钮的真实动作（打开面板、拉目录）留在 App 里，方便单测也能覆盖文案。
+ *
+ * 注意：按钮本身**不执行**，只把 prompt 注入输入框；副作用由用户点「执行」触发，
+ * 避免「还没确认就把窗口弹出来」这种不符合直觉的行为。
  */
 import type { TabKey } from '../components/AppShell';
 
@@ -34,6 +37,8 @@ export interface AgentAction {
   /** 回复里「打开 X」按钮要去的页签。 */
   tab?: TabKey;
   tabLabel?: string;
+  /** 前置条件不满足时，右侧栏那个小黄标显示什么。 */
+  blockedLabel?: string;
 }
 
 export const AGENT_GROUPS: AgentGroup[] = ['导入', '整理', '查询', '设置'];
@@ -89,7 +94,8 @@ export const AGENT_ACTIONS: AgentAction[] = [
     label: '生成打印文件',
     hint: 'Word / PDF / 图片',
     prompt: '把货品清单生成可打印文件。',
-    run: 'print'
+    run: 'print',
+    blockedLabel: '先勾选清单'
   },
   {
     id: 'tasks',
@@ -105,7 +111,9 @@ export const AGENT_ACTIONS: AgentAction[] = [
     group: '查询',
     label: '按人查发言',
     hint: '某人说过的原话',
-    prompt: '帮我按人查发言。'
+    prompt: '帮我按人查发言。',
+    tab: 'speaker',
+    tabLabel: '按人查发言'
   },
   {
     id: 'bridge',
@@ -129,6 +137,29 @@ export const AGENT_ACTIONS: AgentAction[] = [
 
 export function findAgentAction(id: AgentActionId): AgentAction | undefined {
   return AGENT_ACTIONS.find((action) => action.id === id);
+}
+
+/**
+ * 动作的前置条件：返回 `undefined` 表示可以执行，返回字符串表示禁用原因。
+ *
+ * 「生成打印文件」必须排在「货品清单」之后：没有清单就打印，等于让用户
+ * 点开后看到一个空面板，还会以为功能坏了。这类判断放在这里，界面只负责按结果置灰。
+ */
+export function actionUnavailableReason(action: AgentAction, ctx: AgentContext): string | undefined {
+  if (action.id === 'print' && ctx.goodsSessionCount === 0) {
+    return '还没有货品清单。先在「货品清单」里勾选会话生成一次，再来打印。';
+  }
+  return undefined;
+}
+
+/** 整栏的可用性映射，界面按 id 查；没进 map 的就是可用。 */
+export function actionAvailability(ctx: AgentContext): Partial<Record<AgentActionId, string>> {
+  const map: Partial<Record<AgentActionId, string>> = {};
+  for (const action of AGENT_ACTIONS) {
+    const reason = actionUnavailableReason(action, ctx);
+    if (reason) map[action.id] = reason;
+  }
+  return map;
 }
 
 /** 执行时要读的现状；由 App 从真实数据里现算，不从模型猜。 */
@@ -255,13 +286,14 @@ export function buildInstantAnswer(action: AgentAction, ctx: AgentContext): Agen
       );
 
     case 'speaker':
-      return {
-        text: [
-          '告诉我说谁的名字就行，例如「李琪骏说过什么」。',
-          '我会按时间列出他的原话，并标出所在会话与时间，方便你回跳核对。',
-          '不确定你说的是谁时，我会先把候选的说话人列出来让你挑。'
+      return withAction(
+        action,
+        [
+          '「按人查发言」是一个独立页面：左边选人，右边按时间列原话。',
+          '可以按会话、时间范围、关键词再筛一遍，每条都能跳回它所在的会话。',
+          '不确定说的是谁时，页面里会先按发言条数列出候选人让你挑。'
         ].join('\n')
-      };
+      );
 
     case 'bridge':
       return withAction(

@@ -33,6 +33,17 @@ export interface BatchItem {
   mergedMessages?: number;
   /** 摘要是否已生成并同步。 */
   summarySynced?: boolean;
+  /**
+   * 同一个微信聊天对象的分组键：导出目录名去掉「截止时间 + 随机码」后的对象名。
+   * 同一对象每导出一次就多一个目录，界面上按这个键归到一组。
+   */
+  groupKey: string;
+  /** 分组标题（对象名，保留原文）。 */
+  groupLabel: string;
+  /** 组内序号，1 表示最新一次导出。 */
+  groupIndex: number;
+  /** 这个对象一共导出过几次。 */
+  groupCount: number;
 }
 
 export interface BatchProgress {
@@ -54,6 +65,17 @@ export interface BatchSummary {
   /** 合并进已有会话的条数与其补进的消息数。 */
   mergedRecords: number;
   mergedMessages: number;
+}
+
+/**
+ * 导出目录名由导出脚本生成：`对象名_截止时间(20261201_170847)_随机6位`。
+ * 每导出一次就新建一个目录（不覆盖旧的，避免破坏已有附件与快照），
+ * 所以同一对象多次导出必然出现多个目录——这里把它们识别成一组。
+ */
+export function splitExportName(name: string): { base: string; stamp?: string } {
+  const matched = name.match(/^(.*)_(\d{8}_\d{6})_[0-9a-z]{4,8}$/i);
+  if (!matched) return { base: name };
+  return { base: matched[1], stamp: matched[2] };
 }
 
 function normalize(value: string): string {
@@ -102,26 +124,54 @@ export function buildBatchItems(
   const keys = importedDirectoryKeys(records);
   const titles = records.filter(isExportedConversation).map((record) => record.title);
   const seen = new Set<string>();
-  const items: BatchItem[] = [];
+  const rows: Array<Omit<BatchItem, 'groupIndex' | 'groupCount'>> = [];
+
   for (const directory of directories) {
     const key = pathKey(directory.path);
     // 同一个目录只出现一次，避免重复导入同一份正文。
     if (seen.has(key)) continue;
     seen.add(key);
-    const alreadyImported = keys.has(key) || matchesLegacyTitle(directory.name, titles);
-    items.push({
+    const { base } = splitExportName(directory.name);
+    rows.push({
       id: `batch_${key}`,
       name: directory.name,
       path: directory.path,
       textFile: directory.textFile,
       mediaCount: directory.mediaCount,
       modified: directory.modified,
-      alreadyImported,
-      checked: !alreadyImported,
-      status: 'pending'
+      alreadyImported: keys.has(key) || matchesLegacyTitle(directory.name, titles),
+      checked: false,
+      status: 'pending',
+      groupKey: base,
+      groupLabel: base
     });
   }
-  return items;
+
+  // 按对象分组、组内按导出时间从新到旧：多次导出时最新那份排在第一行，
+  // 用户一眼能看出「这是同一个人的第几次导出」。
+  const groups = new Map<string, Array<Omit<BatchItem, 'groupIndex' | 'groupCount'>>>();
+  for (const row of rows) {
+    const bucket = groups.get(row.groupKey) ?? [];
+    bucket.push(row);
+    groups.set(row.groupKey, bucket);
+  }
+  const ordered: BatchItem[] = [];
+  for (const bucket of groups.values()) {
+    bucket.sort((left, right) => right.modified - left.modified || left.name.localeCompare(right.name));
+    bucket.forEach((row, index) => {
+      ordered.push({ ...row, groupIndex: index + 1, groupCount: bucket.length });
+    });
+  }
+  // 组之间也按最近一次导出的时间排序，最近导出过的对象在最上面。
+  ordered.sort(
+    (left, right) =>
+      groups.get(right.groupKey)![0].modified - groups.get(left.groupKey)![0].modified ||
+      right.groupCount - left.groupCount
+  );
+  // 勾选默认值保持原语义：没导入过的都勾上。
+  // 不能只勾最新那份——两次导出的时间范围可能不同（一次近半年、一次近一月），
+  // 旧快照里可能有新快照没有的早期消息；合并时按微信消息去重，全勾不会产生重复。
+  return ordered.map((item) => ({ ...item, checked: !item.alreadyImported }));
 }
 
 /** 已勾选且还没处理的清单项，按队列顺序执行。 */
