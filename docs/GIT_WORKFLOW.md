@@ -117,3 +117,13 @@ git push origin --tags
 | Tauri v2 更新插件 | 未来启用自动更新时看 | <https://v2.tauri.app/plugin/updater/> |
 | Tauri v2 Windows 签名 | 未来做代码签名时看 | <https://v2.tauri.app/distribute/sign/windows/> |
 | Tauri v2 分发总览 | 打包与分发方式 | <https://v2.tauri.app/distribute/> |
+
+## 八、由 WorkBuddy 代管的约定
+
+用户已确认：日常由 WorkBuddy 管理本仓库，按下面的默认规则执行。
+
+- **每完成一个可验证的功能或修复**：先跑 `pnpm typecheck` 与相关测试，通过后自动提交，提交说明用中文并带 `feat:` / `fix:` / `docs:` 前缀。
+- **每次发布**（替换 exe）：自动备份旧文件 → 替换 → 生成 `release-log/` → 提交 → 打 `v0.3.0-build-日期-时间` 标签，并报告 SHA256 与回滚路径。
+- **有风险的大改**：先开 `feature/xxx` 分支，验证通过再合并回 `main`。
+- **不自动做**：`git push`、强推、重写历史、删分支。这些必须先征得用户同意。
+- 版本号继续保持 **0.3.0**，不重打 NSIS。
