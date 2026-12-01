@@ -1,0 +1,119 @@
+# Git 与发布记录操作手册
+
+面向本项目的日常使用，不需要先学完整的 Git。
+
+## 一、一次性准备
+
+1. 安装 **Git for Windows**：<https://git-scm.com/download/win>
+   安装时一路默认即可，会自动带上 Git Bash。
+2. 打开 Git Bash，设置提交者信息（只对本项目生效）：
+
+```bash
+cd "D:/Users/Administrator/Downloads/convo-summary-assistant"
+git config user.name "你的名字"
+git config user.email "你的邮箱"
+```
+
+3. 确认仓库状态：
+
+```bash
+git status
+```
+
+看到 `nothing to commit, working tree clean` 就表示当前代码都已存档。
+
+## 二、每天改完代码：存档
+
+```bash
+git status                 # 看改了哪些文件
+git diff                   # 看具体改了什么
+git add -A                 # 把改动放进本次存档
+git commit -m "fix: 修复保存位置不记忆"
+```
+
+提交说明建议只用三种前缀：
+
+- `feat:` 新功能
+- `fix:` 修问题
+- `docs:` 只改说明文档
+
+一次提交只做一件事，出问题才好回退。
+
+## 三、想试新功能：开分支
+
+```bash
+git switch -c feature/xxx   # 新建并切到新分支
+# 改代码、提交……
+git switch main             # 回到稳定版
+git merge feature/xxx       # 确认没问题再合并
+```
+
+## 四、发布一次（手动替换 exe）
+
+```bash
+# 1. 构建
+pnpm build:desktop
+cd apps/desktop/src-tauri && cargo build --release && cd ../../..
+
+# 2. 备份旧 exe，再替换
+TS=$(date +%Y%m%d_%H%M%S)
+cp "F:/Convo Insight/convo-summary-assistant.exe" "F:/Convo Insight/convo-summary-assistant.exe.bak-$TS"
+cp "apps/desktop/src-tauri/target/release/convo-summary-assistant.exe" "F:/Convo Insight/convo-summary-assistant.exe"
+
+# 3. 写发布记录（commit、构建时间、SHA256、备份路径）
+pnpm release:log -- --backup "F:\\Convo Insight\\convo-summary-assistant.exe.bak-$TS" --note "一句话说明本次变化"
+
+# 4. 提交记录并打标签
+git add -A
+git commit -m "chore: 记录 0.3.0 发布"
+git tag -a "v0.3.0-build-$(date +%Y%m%d-%H%M)" -m "0.3.0 手动替换构建"
+```
+
+标签只是 Git 的存档贴纸，**不是**软件对外版本号；版本号仍保持 0.3.0。
+
+## 五、出问题怎么回滚
+
+```bash
+cp "F:/Convo Insight/convo-summary-assistant.exe.bak-20261201_200412" "F:/Convo Insight/convo-summary-assistant.exe"
+```
+
+代码回滚：
+
+```bash
+git log --oneline            # 找到要回到的提交
+git switch --detach <提交号>  # 临时查看
+# 或新建分支从旧提交继续修
+```
+
+## 六、传到 GitHub（可选）
+
+仓库已配置远程地址：`https://github.com/878787qq/convo-summary-assistant`
+
+```bash
+git push -u origin main
+git push origin --tags
+```
+
+> ⚠️ **当前直接推送会失败**：仓库里有
+> `apps/desktop/src-tauri/resources/wechat-export/core/bin/ffmpeg.exe`，
+> 大小约 105 MB，超过 GitHub 单文件 100 MB 的硬限制。
+>
+> 两种处理方式：
+>
+> 1. 安装 **Git LFS**（<https://git-lfs.com/>），把该文件转为 LFS 对象后再推；
+> 2. 把该文件排除出 Git，本地保留（构建时仍然可用），仓库只存源码与文档。
+>
+> 未处理前，建议只在本机使用 Git，不要执行 `git push`。
+
+## 七、工具与网址
+
+| 工具 | 用途 | 网址 |
+|---|---|---|
+| Git for Windows | 本机版本管理 | <https://git-scm.com/download/win> |
+| Pro Git 中文版 | 系统学习 Git | <https://git-scm.com/book/zh/v2> |
+| GitHub | 远程备份与协作 | <https://github.com/> |
+| GitHub Desktop | 不想敲命令时的图形界面 | <https://desktop.github.com/> |
+| Git LFS | 管理大文件 | <https://git-lfs.com/> |
+| Tauri v2 更新插件 | 未来启用自动更新时看 | <https://v2.tauri.app/plugin/updater/> |
+| Tauri v2 Windows 签名 | 未来做代码签名时看 | <https://v2.tauri.app/distribute/sign/windows/> |
+| Tauri v2 分发总览 | 打包与分发方式 | <https://v2.tauri.app/distribute/> |
