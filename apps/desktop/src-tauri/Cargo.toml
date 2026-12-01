@@ -1,0 +1,23 @@
+[package]
+name = "convo-summary-assistant"
+version = "0.3.0"
+description = "本地优先的聊天与通话摘要助手"
+edition = "2021"
+rust-version = "1.77"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-process = "2"
+tauri-plugin-updater = "2"
+
+# 本地补丁：移除 embed-resource 中通过 WMI/vswhom 枚举 Visual Studio 的兜底查找。
+# 该 WMI 调用在本机会导致 build script 永久挂起；rc.exe 由 Windows SDK 注册表直接定位即可。
+[patch.crates-io]
+embed-resource = { path = "vendor/embed-resource" }
+tauri-build = { path = "vendor/tauri-build" }

@@ -1,0 +1,5 @@
+ALTER TABLE conversations ADD COLUMN schema_version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE summaries ADD COLUMN prompt_version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE chunks ADD COLUMN index_version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE chunks ADD COLUMN embedding_model_id TEXT NOT NULL DEFAULT 'legacy';
+ALTER TABLE sync_envelopes ADD COLUMN protocol_version INTEGER NOT NULL DEFAULT 1;

@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "会话洞察",
+    "slug": "convo-summary-assistant",
+    "version": "0.3.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "scheme": "convoassistant",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.convo.assistant",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "仅在您主动点击录音时使用麦克风，用于生成本地通信摘要。"
+      }
+    },
+    "android": {
+      "package": "com.convo.assistant",
+      "permissions": [
+        "RECORD_AUDIO",
+        "READ_EXTERNAL_STORAGE"
+      ]
+    },
+    "plugins": [
+      "expo-av"
+    ],
+    "experiments": {
+      "typedRoutes": false
+    }
+  }
+}

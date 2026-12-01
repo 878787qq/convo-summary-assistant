@@ -1,0 +1,11 @@
+{
+  "version": "0.3.0",
+  "notes": "0.3.0 同版本更新（不升版本号）：①「数据来源与授权」接入真实微信导出记录，显示导出会话/消息/媒体统计，支持打开导出目录与重新导入最近导出；② 微信导出面板所有选项自动记忆，重开页面自动回显，并可一键恢复默认；③ 视频（AVI/MKV/WebM/FLV/TS 等）与压缩包、文档、APK 等附件不再被静默丢弃，未知格式按本机缓存原样导出并标注，大于 32 MiB 的视频按本机路径显示并用系统程序打开；④「开始导出」右侧新增「打开导出文件夹」按钮。全部仍在本机处理，不联网、不上传聊天正文或媒体。",
+  "pub_date": "2026-11-24T11:58:29Z",
+  "platforms": {
+    "windows-x86_64": {
+      "url": "https://REPLACE_WITH_YOUR_HTTPS_HOST/convo-insight/Convo%20Insight_0.3.0_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSdUVJUDlteEJLTDQwNkh1SGhsNlpoVDJibnl0NnlaNW5RbnZMNjlQdkFEbzZGcjFsZXF6S3dVcEZDaUJNVHV6MDl3SEY3V3Y0UER6SStSK3VEK3BPcG5SNjd6TXFzMmdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1NTIxNDk0CWZpbGU6Q29udm8gSW5zaWdodF8wLjMuMF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4zLjAKanB2Wm9jc1FDNkZIL1l0M29rYWl6NEh2UEcxQk5MM2tWem90OFhySWk5bHV6eU0zWjZ0ZVdjNjdBY3BEMDZZRTk2TTFtTnU2bGliS0xFdnBQclpjQVE9PQo="
+    }
+  }
+}

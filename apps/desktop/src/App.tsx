@@ -1,0 +1,1221 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { BrainCircuit, CheckCircle2, ClipboardList, Layers3, ListChecks, ListTodo, MessagesSquare, ShieldCheck } from 'lucide-react';
+import { summarizeConversation, TaskToolbox } from '@convo/agents';
+import {
+  createId,
+  nowIso,
+  type ConversationRecord,
+  type Job,
+  type JobStatus,
+  type SummaryResult,
+  type TaskItem,
+  type TaskSource,
+  type TodoItem
+} from '@convo/shared';
+import { glassCardClass } from '@convo/ui';
+import AppShell, { type TabKey } from './components/AppShell';
+import ConsentDialog from './components/ConsentDialog';
+import ConversationList from './components/ConversationList';
+import ConversationTimeline from './components/ConversationTimeline';
+import DataBackupPanel from './components/DataBackupPanel';
+import GoodsListPanel from './components/GoodsListPanel';
+import GoodsListPreview from './components/GoodsListPreview';
+import ImportBatchDialog from './components/ImportBatchDialog';
+import KnowledgeChat from './components/KnowledgeChat';
+import ProcessingQueue from './components/ProcessingQueue';
+import PrivacySettings from './components/PrivacySettings';
+import SourceImportPanel from './components/SourceImportPanel';
+import SummaryViewer from './components/SummaryViewer';
+import TaskCenter from './components/TaskCenter';
+import UpdatePanel from './components/UpdatePanel';
+import WeChatExportPanel from './components/WeChatExportPanel';
+import WeChatFetchDialog, { type FetchImportSummary } from './components/WeChatFetchDialog';
+import { askWithLocalModel, formatCreateTaskAnswer, parseCreateTaskCommand, processRecord } from './services/hubService';
+import { findExactMessages, formatExactMessageAnswer } from './services/messageLocator';
+import { answerSpeakerQuestion } from './services/speakerQuery';
+import { resolveDeleteRecordIntent } from './services/deleteIntentResolver';
+import { isExportedConversation, pathKey, resolveRecordDirectoryPath } from './services/deleteRecordAction';
+import { formatTaskActionAnswer, resolveTaskAction } from './services/taskAction';
+import { llmStart, llmStatus, type LlmInfo } from './services/llmService';
+import { parseImportPayloads, repairLegacyRecord, disableMediaAssets, collectMediaAssets, type ImportPayload } from './services/importService';import {
+  bundleToImportPayload,
+  listExportDirectories,
+  mergeExportDirectory,
+  openExportDirectory,
+  readExportBundle,
+  trashExportDirectory,
+  type ExportDirectoryInfo
+} from './services/importBundle';
+import {
+  batchProgress,
+  buildBatchItems,
+  formatBatchSummary,
+  summarizeBatch,
+  type BatchItem,
+  type BatchSummary
+} from './services/importBatch';
+import { isCancelBatchImport, looksLikeBatchImportCommand, parseBatchImportQuestion } from './services/importAction';
+import { chatKeyOf, findMergeTarget, mergeRecord } from './services/mergeImport';
+import { looksLikeWeChatFetchCommand } from './services/wechatFetchIntent';
+import { buildGoodsLists, formatGoodsCount, goodsListCommand, type GoodsList } from './services/goodsList';
+import { appendExportHistory, clearExportHistory, loadExportHistory, type ExportHistoryEntry } from './services/exportHistory';
+import { clearExportPreferences } from './services/wechatExportPreferences';
+import { isDesktopRuntime } from './services/wechatExport';import { clearMediaAssets, deleteRecordMedia, mediaStoreAvailable, putMediaAssets } from './services/mediaStore';
+import { seedRecords } from './services/seedData';
+import { clearEnvelopes, syncRecord } from './services/syncServer';
+import { storageRepository, type Snapshot } from './services/storageRepository';
+import { sharedTasksPath, syncSharedTasks, writeSharedTasks } from './services/taskStore';
+
+function initialRecords(): ConversationRecord[] {
+  const snapshot = storageRepository.load();
+  const source = snapshot.records.length > 0 ? snapshot.records : seedRecords;
+  return source
+    .map((record) => repairLegacyRecord(record))
+    .map((record) => ({ ...record, schemaVersion: record.schemaVersion || 1 }));
+}
+
+function initialTasks(): TaskItem[] {
+  return storageRepository.load().tasks ?? [];
+}
+
+function initialSummaries(records: ConversationRecord[], snapshot: Snapshot = storageRepository.load()): SummaryResult[] {
+  const saved = snapshot.summaries.length > 0 ? snapshot.summaries : records.map(summarizeConversation);
+  return records.map((record) => {
+    const structuralFormat = record.sourceFormat === 'wechat-json' || record.sourceFormat === 'wechat-txt';
+    const summary =
+      structuralFormat
+        ? summarizeConversation(record)
+        : saved.find((item) => item.conversationId === record.id) ?? summarizeConversation(record);
+    return { ...summary, promptVersion: summary.promptVersion || 1 };
+  });
+}
+
+export default function App() {
+  const [tab, setTab] = useState<TabKey>('workbench');
+  const [records, setRecords] = useState<ConversationRecord[]>(initialRecords);
+  const [summaries, setSummaries] = useState<SummaryResult[]>(() => initialSummaries(records));
+  const [tasks, setTasks] = useState<TaskItem[]>(initialTasks);
+  const [sharedPath, setSharedPath] = useState<string | null>(null);
+  const [toast, setToast] = useState('');
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [selectedId, setSelectedId] = useState<string | undefined>(() => records[0]?.id);
+  const [focusedSegmentId, setFocusedSegmentId] = useState<string | undefined>();
+  const [pendingPayload, setPendingPayload] = useState<ImportPayload | null>(null);
+  /** 批量导入清单（清单式确认 + 执行队列共用）。 */
+  const [batchItems, setBatchItems] = useState<BatchItem[]>([]);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchRunning, setBatchRunning] = useState(false);
+  /** 导入后是否自动生成摘要并同步；默认开启。 */
+  const [batchAutoSummary, setBatchAutoSummary] = useState(true);
+  /** 货品清单：选择面板 / 打印预览。 */
+  const [goodsOpen, setGoodsOpen] = useState(false);
+  const [goodsFocusId, setGoodsFocusId] = useState<string | undefined>();
+  const [goodsPreview, setGoodsPreview] = useState<GoodsList[] | null>(null);
+  const [lastBatch, setLastBatch] = useState<BatchSummary | null>(null);
+  const [consentOpen, setConsentOpen] = useState(false);
+  /** agent 的「抓取微信聊天记录」窗口。 */
+  const [fetchOpen, setFetchOpen] = useState(false);
+  const [cloudEnabled, setCloudEnabled] = useState(false);
+  const [redactEnabled, setRedactEnabled] = useState(true);
+  const [syncLabel, setSyncLabel] = useState('已就绪');
+  const [exportHistory, setExportHistory] = useState<ExportHistoryEntry[]>(loadExportHistory);
+  const [llmInfo, setLlmInfo] = useState<LlmInfo>({
+    available: false,
+    running: false,
+    model: '',
+    tier: '',
+    tierLabel: '',
+    acceleration: 'cpu',
+    memoryGb: 0,
+    vulkanAvailable: false,
+    port: 8089,
+    note: '正在检查本地模型…'
+  });
+
+  /** 最新的会话快照：批量导入/合并是异步串行的，不能依赖闭包里可能过期的 records。 */
+  const recordsRef = useRef<ConversationRecord[]>(records);
+
+  useEffect(() => {
+    recordsRef.current = records;
+    storageRepository.save({ records, summaries, tasks });
+  }, [records, summaries, tasks]);
+
+  // 启动时与本地 MCP server 共享的 tasks.json 做一次按 updatedAt 的双向合并。
+  useEffect(() => {
+    void (async () => {
+      const merged = await syncSharedTasks(storageRepository.load().tasks ?? []);
+      setTasks(merged);
+      setSharedPath(await sharedTasksPath());
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(''), 3500);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
+    void llmStatus().then(setLlmInfo).catch(() => undefined);
+  }, []);
+
+  const toolbox = useMemo(
+    () => new TaskToolbox({
+      tasks,
+      onChange: (next: TaskItem[]) => {
+        setTasks(next);
+        void writeSharedTasks(next);
+      }
+    }),
+    [tasks]
+  );
+
+  const selectedRecord = records.find((record) => record.id === selectedId);
+  const selectedSummary = summaries.find((summary) => summary.conversationId === selectedId);
+  const totalSegments = records.reduce((total, record) => total + record.segments.length, 0);
+  const openTaskCount = tasks.filter((task) => task.status === 'open').length;
+  const batchState = batchProgress(batchItems);
+
+  const updateJob = (id: string, progress: number, status: JobStatus) => {
+    setJobs((current) =>
+      current.map((job) => (job.id === id ? { ...job, progress, status } : job))
+    );
+  };
+
+  const handleImport = (payload: ImportPayload) => {
+    setPendingPayload(payload);
+    setConsentOpen(true);
+  };
+
+  const pushJob = (kind: Job['kind'], label: string): string => {
+    const jobId = createId('job');
+    setJobs((current) => [
+      ...current,
+      { id: jobId, kind, label, status: 'running', progress: 0, createdAt: nowIso() }
+    ]);
+    return jobId;
+  };
+
+  /** 统一落库步骤：把这一批会话引用到的附件写进本机媒体库。 */
+  const storeMedia = async (
+    parsed: ConversationRecord[],
+    mediaFiles: Parameters<typeof collectMediaAssets>[1]
+  ): Promise<ConversationRecord[]> => {
+    const assets = collectMediaAssets(parsed, mediaFiles);
+    if (assets.length === 0) return parsed;
+    if (!mediaStoreAvailable()) {
+      return disableMediaAssets(
+        parsed,
+        '当前环境不支持本机媒体库，附件无法持久化；请在桌面客户端重新导入导出目录。'
+      );
+    }
+    try {
+      await putMediaAssets(assets);
+      return parsed;
+    } catch {
+      return disableMediaAssets(parsed, '本机媒体库写入失败：附件未保存，请重新导入导出目录。');
+    }
+  };
+
+  /**
+   * 导入并自动处理「同一个微信聊天对象」：
+   *  - 没导入过 → 新增会话；
+   *  - 导入过 → 先把新导出目录并进旧目录（JSON 按微信口径去重排序、TXT 重新生成、媒体按名补齐），
+   *    再按合并后的正文重建这一条会话，名称/备注/类型一起刷新；
+   *  - 没有磁盘目录可合并（选择文件导入、旧目录已被移走）时，退化为在内存里合并片段。
+   *
+   * 全程串行并自己维护一份最新的 records 快照，避免批量导入时读到上一次的旧状态。
+   */
+  const importAndMerge = async (
+    payload: ImportPayload
+  ): Promise<{
+    added: ConversationRecord[];
+    merged: Array<{ record: ConversationRecord; added: number }>;
+  }> => {
+    const probe = parseImportPayloads(payload);
+    let current = recordsRef.current;
+    const added: ConversationRecord[] = [];
+    const merged: Array<{ record: ConversationRecord; added: number }> = [];
+    const dirName = (path: string | undefined) => path?.split(/[\\/]/).filter(Boolean).pop();
+
+    for (const incoming of probe) {
+      const target = findMergeTarget(current, incoming);
+      if (!target) {
+        const [stored] = await storeMedia([incoming], payload.mediaFiles);
+        added.push(stored);
+        current = [stored, ...current];
+        continue;
+      }
+
+      let next: ConversationRecord | undefined;
+      let delta = 0;
+      const canMergeOnDisk =
+        isDesktopRuntime() &&
+        Boolean(target.sourceDirectory) &&
+        Boolean(payload.sourceDirectory) &&
+        pathKey(target.sourceDirectory!) !== pathKey(payload.sourceDirectory!);
+
+      if (canMergeOnDisk) {
+        try {
+          const result = await mergeExportDirectory(payload.sourceDirectory!, target.sourceDirectory!);
+          // 合并后的旧目录才是完整正文：重新读一遍，按旧会话 id 重建，附件也挂在旧会话下。
+          const bundle = await readExportBundle(target.sourceDirectory!);
+          const mergedPayload: ImportPayload = { ...bundleToImportPayload(bundle), recordId: target.id };
+          const reparsed = parseImportPayloads(mergedPayload);
+          const [stored] = await storeMedia([reparsed[0]], mergedPayload.mediaFiles);
+          const outcome = mergeRecord(target, stored, {
+            sourceName: dirName(result.source),
+            addedOverride: result.added
+          });
+          next = outcome.record;
+          delta = outcome.added;
+        } catch {
+          next = undefined;
+        }
+      }
+
+      if (!next) {
+        // 内存合并：同一 payload 重新解析到旧会话 id 下，片段 id 加前缀避免冲突。
+        const segmentPrefix = `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+        const reparsed = parseImportPayloads({ ...payload, recordId: target.id, segmentPrefix });
+        const matching =
+          reparsed.find((record) => chatKeyOf(record) === chatKeyOf(target)) ?? reparsed[0] ?? incoming;
+        const [stored] = await storeMedia([matching], payload.mediaFiles);
+        const outcome = mergeRecord(target, stored, { sourceName: dirName(payload.sourceDirectory) });
+        next = outcome.record;
+        delta = outcome.added;
+      }
+
+      current = current.map((record) => (record.id === target.id ? next! : record));
+      merged.push({ record: next!, added: delta });
+    }
+
+    recordsRef.current = current;
+    setRecords(current);
+    return { added, merged };
+  };
+
+  /**
+   * 导入后的摘要与同步：withSync=true 时走完整的摘要/索引任务并写入同步队列，
+   * false 时只生成结构化摘要（不占用队列、不写同步包）。失败只影响摘要，不回滚已导入的会话。
+   */
+  const summarizeAndSync = async (
+    record: ConversationRecord,
+    withSync: boolean
+  ): Promise<{ synced: boolean; error?: string }> => {
+    if (!withSync) {
+      setSummaries((current) => [
+        ...current.filter((item) => item.conversationId !== record.id),
+        summarizeConversation(record)
+      ]);
+      return { synced: false };
+    }
+    const jobId = pushJob('summary', `摘要与索引：${record.title}`);
+    try {
+      const result = await processRecord(record, (progress) => updateJob(jobId, progress, 'running'));
+      setSummaries((current) => [
+        ...current.filter((item) => item.conversationId !== record.id),
+        result.summary
+      ]);
+      updateJob(jobId, 100, 'done');
+      await syncRecord(record, record.deviceId, 'local-demo-secret');
+      setSyncLabel('已同步');
+      return { synced: true };
+    } catch (error) {
+      updateJob(jobId, 100, 'failed');
+      return { synced: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  };
+
+  /**
+   * agent 抓取窗口的导入回调：逐个目录走「导入 + 同会话合并 + 摘要同步」，
+   * 返回新增/合并统计，窗口据此显示每个聊天对象的结果。
+   */
+  const importPathsForFetch = async (paths: string[]): Promise<FetchImportSummary> => {
+    let added = 0;
+    let merged = 0;
+    let mergedMessages = 0;
+    let focusId: string | undefined;
+    for (const path of paths) {
+      const bundle = await readExportBundle(path);
+      const result = await importAndMerge(bundleToImportPayload(bundle));
+      added += result.added.length;
+      merged += result.merged.length;
+      mergedMessages += result.merged.reduce((sum, item) => sum + item.added, 0);
+      focusId = focusId ?? result.added[0]?.id ?? result.merged[0]?.record.id;
+      for (const record of [...result.added, ...result.merged.map((item) => item.record)]) {
+        await summarizeAndSync(record, true);
+      }
+    }
+    if (focusId) {
+      setSelectedId(focusId);
+      setFocusedSegmentId(undefined);
+    }
+    return { added, merged, mergedMessages, focusId };
+  };
+
+  const confirmImport = async () => {    if (!pendingPayload) return;
+    const payload = pendingPayload;
+    setConsentOpen(false);
+    setPendingPayload(null);
+    const { added, merged } = await importAndMerge(payload);
+    const focusId = added[0]?.id ?? merged[0]?.record.id;
+    if (focusId) setSelectedId(focusId);
+    setFocusedSegmentId(undefined);
+    setTab('conversations');
+
+    for (const record of added) {
+      void summarizeAndSync(record, true);
+    }
+    for (const item of merged) {
+      // 合并后正文变了：摘要必须重算，否则摘要还停留在导入前的内容。
+      void summarizeAndSync(item.record, true);
+    }
+    if (added.length === 0 && merged.length > 0) {
+      const total = merged.reduce((sum, item) => sum + item.added, 0);
+      setToast(
+        total > 0
+          ? `已合并到已有会话：新增 ${total} 条消息，名称与备注已按最新导出更新。`
+          : '已按时间去重：这次导出没有比本机更新的消息。'
+      );
+    }
+  };
+
+  /** 勾选的目录 → 清单项。目录列表读不到时按路径补一条，保证“勾了就一定进清单”。 */
+  const buildBatchForPaths = async (paths: string[]): Promise<BatchItem[]> => {
+    let directories: ExportDirectoryInfo[] = [];
+    try {
+      directories = await listExportDirectories();
+    } catch {
+      directories = [];
+    }
+    const wanted = new Set(paths.map(pathKey));
+    const matched = directories.filter((directory) => wanted.has(pathKey(directory.path)));
+    for (const path of paths) {
+      if (!matched.some((directory) => pathKey(directory.path) === pathKey(path))) {
+        matched.push({
+          name: path.split(/[\\/]/).pop() || path,
+          path,
+          textFile: '',
+          mediaCount: 0,
+          modified: 0
+        });
+      }
+    }
+    return buildBatchItems(matched, records);
+  };
+
+  const openBatchImport = async (paths: string[]) => {
+    if (paths.length === 0) return;
+    const items = await buildBatchForPaths(paths);
+    setBatchItems(items);
+    setBatchOpen(true);
+  };
+
+  const toggleBatchItem = (id: string) => {
+    setBatchItems((current) =>
+      current.map((item) => (item.id === id ? { ...item, checked: !item.checked } : item))
+    );
+  };
+
+  const toggleBatchAll = (checked: boolean) => {
+    setBatchItems((current) =>
+      current.map((item) => (item.status === 'pending' ? { ...item, checked } : item))
+    );
+  };
+
+  /**
+   * 串行执行队列：一条一条读目录、落库、生成摘要并同步。
+   * 串行是为了不把本机磁盘与 CPU 打满，也让每一行的进度都能解释清楚。
+   */
+  const runBatch = async (items: BatchItem[]) => {
+    const working = items.map((item) => ({ ...item }));
+    const queue = working.filter(
+      (item) => item.checked && (item.status === 'pending' || item.status === 'failed')
+    );
+    if (queue.length === 0) {
+      setToast('没有勾选要导入的目录。');
+      return;
+    }
+    setBatchRunning(true);
+    setBatchOpen(true);
+    setBatchItems(working.map((item) => ({ ...item })));
+    const apply = () => setBatchItems(working.map((item) => ({ ...item })));
+    let firstRecordId: string | undefined;
+
+    for (const item of queue) {
+      item.status = 'running';
+      item.message = undefined;
+      apply();
+
+      const jobId = pushJob('import', `导入：${item.name}`);
+      updateJob(jobId, 8, 'running');
+      try {
+        const bundle = await readExportBundle(item.path);
+        updateJob(jobId, 40, 'running');
+        const { added, merged } = await importAndMerge(bundleToImportPayload(bundle));
+        const touched = [...added, ...merged.map((entry) => entry.record)];
+        item.imported = added.length;
+        item.merged = merged.length;
+        item.mergedMessages = merged.reduce((sum, entry) => sum + entry.added, 0);
+        firstRecordId = firstRecordId ?? added[0]?.id ?? merged[0]?.record.id;
+        updateJob(jobId, 72, 'running');
+
+        if (touched.length === 0) {
+          item.status = 'failed';
+          item.message = '没有解析出会话，请检查目录里的正文文件';
+          updateJob(jobId, 100, 'failed');
+        } else {
+          item.status = 'done';
+          const parts = [`新增 ${added.length} 条会话`];
+          if (merged.length > 0) {
+            parts.push(`合并 ${merged.length} 条已有会话（新增 ${item.mergedMessages} 条消息）`);
+          }
+          item.message = parts.join('，');
+          updateJob(jobId, 100, 'done');
+          let synced = 0;
+          let summaryFailed = 0;
+          for (const record of touched) {
+            const result = await summarizeAndSync(record, batchAutoSummary);
+            if (result.synced) synced += 1;
+            if (result.error) summaryFailed += 1;
+          }
+          if (batchAutoSummary) {
+            item.summarySynced = synced > 0;
+            item.message +=
+              summaryFailed > 0
+                ? `，${summaryFailed} 条摘要失败（会话已保留）`
+                : '，摘要与索引已同步';
+          }
+        }
+      } catch (error) {
+        item.status = 'failed';
+        item.message = error instanceof Error ? error.message : String(error);
+        updateJob(jobId, 100, 'failed');
+      }
+      apply();
+    }
+
+    const summary = summarizeBatch(working);
+    setLastBatch(summary);
+    setBatchRunning(false);
+    setToast(formatBatchSummary(summary));
+    if (firstRecordId) {
+      setSelectedId(firstRecordId);
+      setFocusedSegmentId(undefined);
+    }
+  };
+
+  /** agent 确认后直接进入队列：清单里的范围就是它刚列出的待导入目录。 */
+  const startBatchFromAgent = async (paths: string[]): Promise<number> => {
+    const items = await buildBatchForPaths(paths);
+    const count = items.filter((item) => item.checked).length;
+    void runBatch(items);
+    return count;
+  };
+
+  /**
+   * 清除本地数据：与 agent 删除保持同一套规则——先把每条会话对应的导出文件夹移入回收站，
+   * 成功后才清应用内会话；文件夹删不掉的会话会保留，避免「文件没了、会话还在」或反过来。
+   * 返回一句可展示的摘要，界面在二次确认后展示。
+   */
+  const handleClear = async (): Promise<string> => {
+    let directories: Awaited<ReturnType<typeof listExportDirectories>> = [];
+    try {
+      directories = await listExportDirectories();
+    } catch {
+      directories = [];
+    }
+
+    const cleared = new Set<string>();
+    const trashed: string[] = [];
+    const failed: string[] = [];
+    for (const record of records) {
+      const { directory } = resolveRecordDirectoryPath(record, directories);
+      if (!directory) {
+        cleared.add(record.id);
+        continue;
+      }
+      try {
+        const result = await trashExportDirectory(directory);
+        if (!result.alreadyMissing) trashed.push(directory);
+        cleared.add(record.id);
+      } catch (error) {
+        failed.push(`${record.title}：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
+    const remaining = records.filter((record) => !cleared.has(record.id));
+    if (remaining.length === 0) {
+      storageRepository.clear();
+      clearEnvelopes();
+      clearExportHistory();
+      clearExportPreferences();
+      setExportHistory([]);
+      void clearMediaAssets();
+      void writeSharedTasks([]);
+      setRecords([]);
+      setSummaries([]);
+      setTasks([]);
+      setJobs([]);
+      setSelectedId(undefined);
+      setFocusedSegmentId(undefined);
+      setSyncLabel('已清空');
+    } else {
+      // 有导出文件夹没删掉：只清成功的那部分，失败的会话原样保留。
+      for (const record of records) {
+        if (cleared.has(record.id)) void deleteRecordMedia(record.id);
+      }
+      const remainingSummaries = summaries.filter((summary) =>
+        remaining.some((record) => record.id === summary.conversationId)
+      );
+      storageRepository.save({ records: remaining, summaries: remainingSummaries, tasks });
+      setRecords(remaining);
+      setSummaries(remainingSummaries);
+      setSelectedId(remaining[0]?.id);
+      setFocusedSegmentId(undefined);
+      setSyncLabel('部分清除：有导出文件夹未能删除');
+    }
+
+    const removedCount = records.length - remaining.length;
+    const lines: string[] = [
+      remaining.length === 0
+        ? `已清除 ${removedCount} 条会话、摘要、任务与同步队列中的本机副本。`
+        : `已清除 ${removedCount} 条会话；${remaining.length} 条因导出文件夹删除失败而保留。`
+    ];
+    if (trashed.length > 0) lines.push(`${trashed.length} 个导出文件夹已移入系统回收站（可从回收站还原）。`);
+    if (failed.length > 0) lines.push(`未能删除：${failed.join('；')}`);
+    const message = lines.join(' ');
+    setToast(message);
+    return message;
+  };
+
+  /**
+   * agent 的「删除该软件导出的所有聊天记录」：把本机所有导出文件夹移入回收站，
+   * 再清掉这些文件夹对应的应用内会话；文件夹没删掉的会话保留，手动粘贴/通话转写不受影响。
+   */
+  const handleDeleteAllExports = async (paths: string[]): Promise<string> => {
+    let targets = paths;
+    if (targets.length === 0) {
+      try {
+        targets = (await listExportDirectories()).map((directory) => directory.path);
+      } catch {
+        targets = [];
+      }
+    }
+
+    const trashed: string[] = [];
+    const failed: string[] = [];
+    const failedKeys = new Set<string>();
+    for (const path of targets) {
+      try {
+        const result = await trashExportDirectory(path);
+        if (!result.alreadyMissing) trashed.push(result.path);
+      } catch (error) {
+        failed.push(`${path.split(/[\\/]/).pop() || path}：${error instanceof Error ? error.message : String(error)}`);
+        failedKeys.add(pathKey(path));
+      }
+    }
+
+    const imported = records.filter(isExportedConversation);
+    const kept = imported.filter(
+      (record) => record.sourceDirectory && failedKeys.has(pathKey(record.sourceDirectory))
+    );
+    const removed = imported.filter((record) => !kept.includes(record));
+    if (removed.length > 0) {
+      const removedIds = new Set(removed.map((record) => record.id));
+      for (const record of removed) void deleteRecordMedia(record.id);
+      setRecords((current) => current.filter((record) => !removedIds.has(record.id)));
+      setSummaries((current) => current.filter((summary) => !removedIds.has(summary.conversationId)));
+      if (selectedId && removedIds.has(selectedId)) setSelectedId(undefined);
+      setFocusedSegmentId(undefined);
+    }
+    // 文件都清干净了，导出记录也没有保留意义；有失败则留着方便排查。
+    if (failed.length === 0) {
+      clearExportHistory();
+      setExportHistory([]);
+    }
+
+    const manual = records.length - imported.length;
+    const lines = [
+      `已删除 ${removed.length} 条从导出目录导入的会话（含摘要与本机媒体）。`
+    ];
+    if (trashed.length > 0) lines.push(`${trashed.length} 个导出文件夹已移入系统回收站（可从回收站还原）。`);
+    if (kept.length > 0) lines.push(`${kept.length} 条会话因导出文件夹删除失败而保留：${failed.join('；')}`);
+    else if (failed.length > 0) lines.push(`有 ${failed.length} 个文件夹未能删除：${failed.join('；')}`);
+    if (manual > 0) lines.push(`手动粘贴与通话转写的 ${manual} 条会话未被删除。`);
+    const message = lines.join('\n');
+    const first = message.split('\n')[0] ?? '';
+    setToast(first.length > 80 ? `${first.slice(0, 78)}…` : first);
+    setSyncLabel('已删除导出内容');
+    return message;
+  };
+
+  const handleDeleteConversation = (id: string) => {
+    void deleteRecordMedia(id);
+    const remaining = records.filter((record) => record.id !== id);
+    setRecords(remaining);
+    setSummaries((current) => current.filter((summary) => summary.conversationId !== id));
+    if (selectedId === id) setSelectedId(remaining[0]?.id);
+    setFocusedSegmentId(undefined);
+    setSyncLabel('已删除会话');
+  };
+
+  /**
+   * agent 专用：先删实际导出目录（回收站），成功后再清应用内会话。
+   * 会话列表的删除键仍走 handleDeleteConversation，只删应用内记录。
+   */
+  const handleDeleteConversationWithFiles = async (id: string, sourceDirectory: string) => {
+    const trashed = await trashExportDirectory(sourceDirectory);
+    handleDeleteConversation(id);
+    return trashed;
+  };
+
+  const handleRestoreBackup = (snapshot: Snapshot) => {
+    const restored = snapshot.records
+      .map((record) => repairLegacyRecord(record))
+      .map((record) => ({ ...record, schemaVersion: record.schemaVersion || 1 }));
+    setRecords(restored);
+    setSummaries(initialSummaries(restored, snapshot));
+    const restoredTasks = snapshot.tasks ?? [];
+    setTasks(restoredTasks);
+    void writeSharedTasks(restoredTasks);
+    setSelectedId(restored[0]?.id);
+    setFocusedSegmentId(undefined);
+    setSyncLabel('已恢复备份（文本备份不含媒体附件，需重新导入导出目录）');
+  };
+
+  const handleAddTodo = (todo: TodoItem) => {
+    const segment = todo.segmentId
+      ? selectedRecord?.segments.find((item) => item.id === todo.segmentId)
+      : undefined;
+    const source: TaskSource = {
+      conversationId: selectedSummary?.conversationId ?? 'manual',
+      quote: segment?.text ?? todo.text
+    };
+    if (selectedRecord?.title) source.conversationTitle = selectedRecord.title;
+    if (todo.segmentId) source.segmentId = todo.segmentId;
+    const speaker = segment?.speaker ?? todo.owner;
+    if (speaker) source.speaker = speaker;
+    if (segment?.startedAt) source.occurredAt = segment.startedAt;
+    const result = toolbox.createTask({
+      title: todo.text,
+      dueAt: todo.dueAt,
+      owner: todo.owner,
+      project: selectedSummary?.conversationId ?? 'inbox',
+      source
+    });
+    setToast(result.duplicate
+      ? `「${result.task.title}」已在任务中心，未重复创建。`
+      : `已加入任务中心：${result.task.title}`);
+  };
+
+  // 智能体问答：动作命令（创建待办、精准定位发言）确定性执行，普通问题才走 RAG + 本地模型。
+  /** 三处入口共用：从会话页带入当前会话，其它入口从全部会话里选。 */
+  const openGoodsPanel = (recordId?: string) => {
+    setGoodsFocusId(recordId);
+    setGoodsOpen(true);
+  };
+
+  const handleAsk = async (
+    question: string,
+    history?: Array<{ role: 'user' | 'assistant'; content: string }>
+  ) => {
+    const command = parseCreateTaskCommand(question);
+    if (command) {
+      const result = toolbox.createTask({
+        title: command.title,
+        dueAt: command.dueAt,
+        owner: command.owner,
+        project: 'inbox',
+        source: { conversationId: 'manual', quote: command.quote }
+      });
+      const answer = formatCreateTaskAnswer(command.title, result.duplicate, command.dueAt, command.owner);
+      setToast(result.duplicate ? `「${command.title}」已在任务中心，未重复创建。` : `已创建待办：${command.title}`);
+      return { answer, confidence: 1, citations: [] };
+    }
+
+    // 货品清单同样走确定性路径：先扫真实会话，再打开选择面板，不让模型凭空编清单。
+    if (goodsListCommand(question)) {
+      const lists = goodsLists;
+      openGoodsPanel();
+      return {
+        answer:
+          lists.length > 0
+            ? `${formatGoodsCount(lists)}\n已打开清单面板：勾选会话后可调整纸张、字号、分栏，最后生成 .docx 或 .pdf。`
+            : '当前已导入的会话里还没有识别到「货品 + 数量」。导入带订货数量的聊天记录后再试。',
+        confidence: 1,
+        citations: []
+      };
+    }
+
+    // 待办状态动作必须真的写回任务中心：模型只能“生成一句已完成”，不能当执行结果。
+    if (/^(?:取消修改|不修改)$/.test(question.trim())) {
+      return { answer: '已取消，没有修改任何待办。', confidence: 1, citations: [] };
+    }
+    const taskPlan = resolveTaskAction(question, tasks);
+    if (taskPlan) {
+      if (!taskPlan.taskId) {
+        return {
+          answer: taskPlan.answer,
+          confidence: 1,
+          citations: [],
+          ...(taskPlan.clarificationOptions?.length
+            ? { clarificationOptions: taskPlan.clarificationOptions }
+            : {})
+        };
+      }
+      let updated: TaskItem | null = null;
+      if (taskPlan.kind === 'complete') {
+        updated = toolbox.completeTask(taskPlan.taskId);
+      } else if (taskPlan.kind === 'void') {
+        updated = toolbox.voidTask(taskPlan.taskId, '用户通过知识库问答标记作废');
+      } else if (taskPlan.dueAt) {
+        updated = toolbox.rescheduleTask(taskPlan.taskId, taskPlan.dueAt);
+      }
+      // 只读回写后的真实状态，绝不把模型生成的话当成执行结果。
+      const verified = updated
+        ? toolbox.searchTasks(updated.title).find((task) => task.id === updated!.id)
+        : undefined;
+      const answer = formatTaskActionAnswer(taskPlan, verified);
+      setToast(verified ? `已更新待办：${verified.title}` : '待办更新失败，状态未改变');
+      return { answer, confidence: 1, citations: [] };
+    }
+
+    // 「抓取微信聊天记录」要真的读本机数据库：先开专用窗口，由用户选分类、勾会话、
+    // 选时间范围，最后一步才导出并导入；模型不参与，也不臆造抓取结果。
+    if (looksLikeWeChatFetchCommand(question)) {
+      setFetchOpen(true);
+      return {
+        answer: [
+          '已打开「抓取微信聊天记录」窗口。',
+          '步骤：① 扫描本机会话 → ② 按你的分类勾选要保留的聊天对象 → ③ 选时间范围 → ④ 一键抓取并导入。',
+          '已经在软件里的会话会自动合并到原会话（按时间去重），不会出现两条同名会话。'
+        ].join('\n'),
+        confidence: 1,
+        citations: []
+      };
+    }
+
+    // 批量导入也要走确定性路径：先读真实目录、算出「哪些还没导入」，确认后才进队列。
+    if (looksLikeBatchImportCommand(question)) {
+      if (isCancelBatchImport(question)) {
+        return { answer: '已取消批量导入，没有读取任何目录。', confidence: 1, citations: [] };
+      }
+      let directories: ExportDirectoryInfo[] = [];
+      try {
+        directories = await listExportDirectories();
+      } catch {
+        directories = [];
+      }
+      const intent = parseBatchImportQuestion(question, directories, records, lastBatch);
+      if (intent) {
+        if (intent.kind === 'confirm' && intent.paths.length > 0) {
+          const count = await startBatchFromAgent(intent.paths);
+          return {
+            answer: [
+              `已把 ${count} 个导出目录加入执行队列，正在逐个读取正文与附件${batchAutoSummary ? '，并自动生成摘要、同步到本机知识库' : ''}。`,
+              '工作台的「处理队列」能看到实时进度；跑完后可以问我「导入进度」核对结果。'
+            ].join('\n'),
+            confidence: 1,
+            citations: []
+          };
+        }
+        return {
+          answer: intent.answer,
+          confidence: 1,
+          citations: [],
+          ...(intent.clarificationOptions?.length
+            ? { clarificationOptions: intent.clarificationOptions }
+            : {})
+        };
+      }
+    }
+
+    // agent 删除比会话列表的删除更彻底：先查磁盘上到底有没有这个导出目录与聊天记录，
+    // 再反问确认；用户点「确认删除」后先移入回收站，最后才清应用内会话。
+    // 应用内会话已经删过、但导出文件夹还在时，也能只删文件夹（mode=directory）。
+    const deletion = await resolveDeleteRecordIntent(question, records);
+    if (deletion) {
+      // 「删除该软件导出的所有聊天记录」：全部导出文件夹 + 对应会话，范围在确认文案里列清。
+      if (deletion.kind === 'confirm' && deletion.mode === 'all') {
+        const message = await handleDeleteAllExports(deletion.paths ?? []);
+        return { answer: message, confidence: 1, citations: [] };
+      }
+      if (deletion.kind === 'confirm' && (deletion.recordId || deletion.sourceDirectory)) {
+        const label = deletion.title ?? deletion.target ?? '该会话';
+        let fileNote = '该会话没有记录导出目录，本次只清理了应用内会话。';
+        if (deletion.sourceDirectory) {
+          try {
+            const trashed = deletion.recordId
+              ? await handleDeleteConversationWithFiles(deletion.recordId, deletion.sourceDirectory)
+              : await trashExportDirectory(deletion.sourceDirectory);
+            fileNote = trashed.alreadyMissing
+              ? '导出文件夹已经不存在，没有可删除的磁盘文件。'
+              : `导出文件夹已移入系统回收站（可从回收站还原）：\n${trashed.path}`;
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            return {
+              answer: `删除导出文件夹失败：${detail}\n为避免只删一半，未做任何其他删除。`,
+              confidence: 1,
+              citations: []
+            };
+          }
+        } else if (deletion.recordId) {
+          handleDeleteConversation(deletion.recordId);
+        }
+        const scope = deletion.recordId
+          ? `已删除与「${label}」的应用内会话、摘要与本机媒体。`
+          : `应用内本来就没有「${label}」的会话，本次只处理磁盘文件。`;
+        return {
+          answer: `${scope}\n${fileNote}`,
+          confidence: 1,
+          citations: []
+        };
+      }
+      return {
+        answer: deletion.answer,
+        confidence: 1,
+        citations: [],
+        ...(deletion.clarificationOptions?.length ? { clarificationOptions: deletion.clarificationOptions } : {})
+      };
+    }
+
+    // 「某人在某会话某时刻说了什么」按时间戳精确匹配，不交给模糊检索。
+    const located = findExactMessages(question, records);
+    if (located.query && located.hits.length > 0) {
+      return {
+        answer: formatExactMessageAnswer(located.hits),
+        confidence: 1,
+        citations: located.hits.slice(0, 8).map(({ segment }) => ({
+          segmentId: segment.id,
+          quote: `${segment.speaker}：${segment.text.trim()}`.slice(0, 76)
+        }))
+      };
+    }
+
+    // 「某某说过什么」按说话人精确列举；代词（我/他/对方）先反问让用户确认是谁。
+    const speakerAnswer = answerSpeakerQuestion(question, records);
+    if (speakerAnswer) return speakerAnswer;
+
+    return askWithLocalModel(question, records, summaries, tasks, history);
+  };
+
+  const handleLocateTask = (conversationId: string, segmentId?: string) => {
+    setSelectedId(conversationId);
+    setFocusedSegmentId(segmentId);
+    setTab('conversations');
+  };
+
+  const handleSyncTasks = () => {
+    void (async () => {
+      const merged = await syncSharedTasks(tasks);
+      setTasks(merged);
+      setToast('已与本地 MCP 任务文件同步。');
+    })();
+  };
+
+  const handleExportRecorded = (entry: Omit<ExportHistoryEntry, 'id' | 'at'>) => {
+    setExportHistory(appendExportHistory(entry));
+  };
+
+  const handleOpenExportPath = (path: string) => {
+    void (async () => {
+      try {
+        const result = await openExportDirectory(path);
+        // 目录已被删（例如用 agent 删除过该会话）时，Rust 侧会退到上级目录并说明原因。
+        if (result.fallback) setToast(result.message);
+      } catch (error) {
+        setToast(`打开导出目录失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+    })();
+  };
+
+  const handleReimportLatest = () => {
+    const latest = exportHistory[0];
+    if (!latest?.directories.length) {
+      setToast('尚无导出目录可重新导入。');
+      return;
+    }
+    void (async () => {
+      try {
+        const bundle = await readExportBundle(latest.directories[0]);
+        handleImport(bundleToImportPayload(bundle));
+      } catch (error) {
+        setToast(`重新导入失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+    })();
+  };
+
+  /** 全局计数：所有能生成清单的会话，工作台卡片与问答共用同一份结果。 */
+  const goodsLists = useMemo(() => buildGoodsLists(records), [records]);
+
+  const stats = [
+    { label: '会话总数', value: records.length, icon: MessagesSquare, accent: '#4F6BFF' },
+    { label: '内容片段', value: totalSegments, icon: Layers3, accent: '#7C5CFF' },
+    { label: '未完成任务', value: openTaskCount, icon: ListTodo, accent: '#2DD4BF' },
+    { label: '本地处理率', value: '100%', icon: ShieldCheck, accent: '#16A34A' }
+  ];
+
+  return (
+    <AppShell tab={tab} onTabChange={setTab} cloudEnabled={cloudEnabled} syncLabel={syncLabel}>
+      <div className="mx-auto max-w-[1600px] p-5 lg:p-7">
+        {tab === 'workbench' && (
+          <div className="animate-fade-up space-y-5">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#4F6BFF]">Local-first workspace</p>
+              <h1 className="mt-2 text-2xl font-semibold text-[#1F2937]">把聊天与通话，变成可检索的知识</h1>
+              <p className="mt-2 text-sm text-[#4B5563]">手机只负责采集与查看，转写、摘要和问答都在你的桌面枢纽完成。</p>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              {stats.map((stat) => {
+                const Icon = stat.icon;
+                return (
+                  <div key={stat.label} className={`${glassCardClass} flex items-center gap-4 p-4`}>
+                    <span
+                      className="flex h-11 w-11 items-center justify-center rounded-2xl"
+                      style={{ background: `${stat.accent}18`, color: stat.accent }}
+                    >
+                      <Icon size={19} />
+                    </span>
+                    <div>
+                      <p className="text-2xl font-semibold text-[#1F2937]">{stat.value}</p>
+                      <p className="text-xs text-[#9CA3AF]">{stat.label}</p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="grid gap-5 xl:grid-cols-[1.35fr_0.9fr]">
+              <SourceImportPanel
+                onImport={handleImport}
+                onBatchImport={(paths) => void openBatchImport(paths)}
+              />
+              <div className="space-y-5">
+                {batchItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setBatchOpen(true)}
+                    className={`${glassCardClass} flex w-full items-center gap-3 p-4 text-left transition hover:border-[#4F6BFF]/40`}
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#4F6BFF]/10 text-[#4F6BFF]">
+                      <ListChecks size={17} className={batchRunning ? 'animate-pulse' : undefined} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-medium text-[#1F2937]">
+                        导入清单 · {batchState.done + batchState.failed}/{batchState.total} 项已处理
+                      </span>
+                      <span className="block truncate text-xs text-[#9CA3AF]">
+                        {batchRunning
+                          ? `执行中，完成 ${batchState.percent}% · 点击查看逐项进度`
+                          : `成功 ${batchState.done} 项${batchState.failed > 0 ? ` · 失败 ${batchState.failed} 项` : ''} · 点击查看`}
+                      </span>
+                    </span>
+                  </button>
+                )}
+                <ProcessingQueue jobs={jobs} />
+                <button
+                  type="button"
+                  onClick={() => openGoodsPanel()}
+                  className={`${glassCardClass} flex w-full items-center gap-3 p-4 text-left transition hover:border-[#2DD4BF]/50`}
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#2DD4BF]/12 text-[#0F766E]">
+                    <ClipboardList size={17} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium text-[#1F2937]">
+                      货品清单 · {goodsLists.length} 条会话可生成
+                    </span>
+                    <span className="block truncate text-xs text-[#9CA3AF]">
+                      合计 {goodsLists.reduce((sum, list) => sum + list.items.length, 0)} 项货品 · 可合并打印，导出 Word / PDF
+                    </span>
+                  </span>
+                </button>
+                <div className={`${glassCardClass} p-5`}>
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[#1F2937]">
+                    <BrainCircuit size={16} className="text-[#7C5CFF]" /> 智能体工作流
+                  </div>
+                  <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-[#4B5563]">
+                    {['采集导入', '本地转写', '结构化摘要', '切片索引', '带引用问答'].map((step, index) => (
+                      <span key={step} className="flex items-center gap-2">
+                        <span className="rounded-full bg-gradient-to-r from-[#4F6BFF]/10 to-[#2DD4BF]/10 px-3 py-1.5">
+                          {index + 1}. {step}
+                        </span>
+                        {index < 4 && <span className="text-[#D1D5DB]">→</span>}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === 'conversations' && (
+          <div className="animate-fade-up grid gap-5 lg:grid-cols-[280px_minmax(280px,0.95fr)_minmax(360px,1.15fr)]">
+            <ConversationList
+              records={records}
+              selectedId={selectedId}
+              onSelect={(id) => {
+                setSelectedId(id);
+                setFocusedSegmentId(undefined);
+              }}
+              onDelete={handleDeleteConversation}
+            />
+            <ConversationTimeline
+              record={selectedRecord}
+              redactEnabled={redactEnabled}
+              focusedSegmentId={focusedSegmentId}
+              onOpenGoodsList={() => openGoodsPanel(selectedRecord?.id)}
+            />
+            <SummaryViewer
+              record={selectedRecord}
+              summary={selectedSummary}
+              redactEnabled={redactEnabled}
+              onCitationClick={setFocusedSegmentId}
+              onAddTodo={handleAddTodo}
+            />
+          </div>
+        )}
+
+        {tab === 'tasks' && (
+          <div className="animate-fade-up">
+            <TaskCenter
+              toolbox={toolbox}
+              tasks={tasks}
+              records={records}
+              summaries={summaries}
+              sharedPath={sharedPath}
+              redactEnabled={redactEnabled}
+              onRefresh={handleSyncTasks}
+              onLocate={handleLocateTask}
+            />
+          </div>
+        )}
+
+        {tab === 'wechat' && (
+          <div className="animate-fade-up">
+            <WeChatExportPanel
+              onImport={handleImport}
+              onExported={handleExportRecorded}
+              lastExportPath={exportHistory[0]?.directories[0]}
+            />
+          </div>
+        )}
+
+        {tab === 'knowledge' && (
+          <div className="animate-fade-up grid gap-5 xl:grid-cols-[1fr_280px]">
+            <KnowledgeChat
+              onOpenGoodsList={() => openGoodsPanel()}
+              onOpenWeChatFetch={() => setFetchOpen(true)}
+              onAsk={handleAsk}
+              llm={llmInfo}
+              onStartLlm={async (vulkan) => setLlmInfo(await llmStart(vulkan))}
+            />
+            <aside className={`${glassCardClass} h-fit p-5`}>
+              <h3 className="text-sm font-semibold text-[#1F2937]">检索范围</h3>
+              <div className="mt-4 space-y-3 text-sm text-[#4B5563]">
+                <div className="flex items-center justify-between rounded-xl bg-white/60 p-3">
+                  <span>聊天记录</span><span className="text-[#4F6BFF]">{records.filter((r) => r.sourceType.includes('chat') || r.sourceType === 'manual-paste').length}</span>
+                </div>
+                <div className="flex items-center justify-between rounded-xl bg-white/60 p-3">
+                  <span>通话转写</span><span className="text-[#7C5CFF]">{records.filter((r) => r.sourceType === 'audio-import' || r.sourceType === 'mobile-capture').length}</span>
+                </div>
+                <div className="flex items-center justify-between rounded-xl bg-white/60 p-3">
+                  <span>结构化摘要</span><span className="text-[#2DD4BF]">{summaries.length}</span>
+                </div>
+              </div>
+              <p className="mt-4 text-xs leading-5 text-[#9CA3AF]">回答基于本地索引生成，并附带来源片段。引用可帮助快速回到原始会话核对。</p>
+            </aside>
+          </div>
+        )}
+
+        {tab === 'settings' && (
+          <div className="animate-fade-up space-y-5">
+            <div>
+              <h1 className="text-2xl font-semibold text-[#1F2937]">隐私与智能体设置</h1>
+              <p className="mt-2 text-sm text-[#4B5563]">数据入口、处理位置、云端授权与脱敏规则集中管理</p>
+            </div>
+            <UpdatePanel />
+            <DataBackupPanel
+              records={records}
+              summaries={summaries}
+              tasks={tasks}
+              onRestore={handleRestoreBackup}
+            />
+            <PrivacySettings
+              records={records}
+              cloudEnabled={cloudEnabled}
+              onCloudChange={setCloudEnabled}
+              redactEnabled={redactEnabled}
+              onRedactChange={setRedactEnabled}
+              onClear={handleClear}
+              exportHistory={exportHistory}
+              onOpenWeChatExport={() => setTab('wechat')}
+              onOpenExportPath={handleOpenExportPath}
+              onReimportLatest={handleReimportLatest}
+            />
+          </div>
+        )}
+      </div>
+      <ConsentDialog
+        open={consentOpen}
+        payload={pendingPayload}
+        onCancel={() => { setConsentOpen(false); setPendingPayload(null); }}
+        onConfirm={() => void confirmImport()}
+      />
+      <GoodsListPanel
+        open={goodsOpen}
+        records={records}
+        focusRecordId={goodsFocusId}
+        onClose={() => setGoodsOpen(false)}
+        onPreview={(lists) => {
+          setGoodsOpen(false);
+          setGoodsPreview(lists);
+        }}
+      />
+
+      <GoodsListPreview
+        open={Boolean(goodsPreview)}
+        lists={goodsPreview ?? []}
+        onClose={() => setGoodsPreview(null)}
+      />
+
+      <ImportBatchDialog
+        open={batchOpen}
+        items={batchItems}
+        running={batchRunning}
+        autoSummary={batchAutoSummary}
+        onToggleAutoSummary={setBatchAutoSummary}
+        onToggle={toggleBatchItem}
+        onToggleAll={toggleBatchAll}
+        onConfirm={() => void runBatch(batchItems)}
+        onClose={() => setBatchOpen(false)}
+        onOpenGoodsList={() => {
+          setBatchOpen(false);
+          openGoodsPanel();
+        }}
+      />
+
+      <WeChatFetchDialog
+        open={fetchOpen}
+        records={records}
+        onClose={() => setFetchOpen(false)}
+        onImportPaths={importPathsForFetch}
+        onOpenConversations={(recordId) => {
+          setFetchOpen(false);
+          if (recordId) {
+            setSelectedId(recordId);
+            setFocusedSegmentId(undefined);
+          }
+          setTab('conversations');
+        }}
+      />
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 flex max-w-md items-center gap-2 rounded-xl border border-white/70 bg-white/95 px-4 py-2.5 text-sm text-[#1F2937] shadow-lg">
+          <CheckCircle2 size={16} className="shrink-0 text-[#16A34A]" /> {toast}
+        </div>
+      )}
+    </AppShell>
+  );
+}

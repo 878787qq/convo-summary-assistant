@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Convo Insight",
+  "version": "0.3.0",
+  "identifier": "com.convo.assistant",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "会话洞察 · 本地智能总结助手",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1080,
+        "minHeight": 680,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "resources": [
+      "../../../sidecars/**/*",
+      "../../../prompts/**/*",
+      "resources/wechat-export/**/*",
+      "resources/llm/bin/**/*"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "active": true,
+      "endpoints": [
+        "https://updates.example.com/convo-insight/{{target}}/{{arch}}/{{current_version}}"
+      ],
+      "dialog": true,
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJGNEExMDlCRkQ4MzEwNkUKUldSdUVJUDlteEJLTHdUQ0pPK0EzcW4vRTRaNkdUMTZzMU90VXNmN3VlS0tDZWZ4amtxWm5PeWoK"
+    }
+  }
+}

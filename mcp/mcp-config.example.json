@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "convo-insight-tasks": {
+      "command": "node",
+      "args": ["D:/Users/Administrator/Downloads/convo-summary-assistant/mcp/server.mjs"]
+    }
+  }
+}

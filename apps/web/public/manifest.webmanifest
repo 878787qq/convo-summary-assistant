@@ -1,0 +1,16 @@
+{
+  "name": "会话洞察 · Web 轻量端",
+  "short_name": "会话洞察",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F6F7FB",
+  "theme_color": "#4F6BFF",
+  "description": "连接本地桌面枢纽，查看聊天与通话摘要并进行知识库问答。",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

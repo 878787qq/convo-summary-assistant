@@ -1,0 +1,169 @@
+import { useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { Check, Image as ImageIcon, MessageCircle, Mic2, Smartphone, Trash2, X } from 'lucide-react';
+import type { ConversationRecord, SourceType } from '@convo/shared';
+import { cn, glassCardClass } from '@convo/ui';
+import { sourceLabel } from '../services/privacyService';
+
+function sourceIcon(sourceType: SourceType) {
+  if (sourceType === 'audio-import') return Mic2;
+  if (sourceType === 'mobile-capture') return Smartphone;
+  return MessageCircle;
+}
+
+function formatTime(value?: string): string {
+  if (!value) return '未知时间';
+  return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(
+    new Date(value)
+  );
+}
+
+interface ConversationListProps {
+  records: ConversationRecord[];
+  selectedId?: string;
+  onSelect: (id: string) => void;
+  onDelete: (id: string) => void;
+}
+
+function stop(event: MouseEvent | KeyboardEvent) {
+  event.stopPropagation();
+}
+
+export default function ConversationList({ records, selectedId, onSelect, onDelete }: ConversationListProps) {
+  const [confirmingId, setConfirmingId] = useState<string | undefined>();
+
+  useEffect(() => {
+    setConfirmingId(undefined);
+  }, [selectedId]);
+
+  const selectWithKeyboard = (event: KeyboardEvent<HTMLDivElement>, id: string) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onSelect(id);
+    }
+  };
+
+  return (
+    <section className={`${glassCardClass} flex min-h-[420px] flex-col p-4`}>
+      <div className="flex items-center justify-between px-1 pb-3">
+        <h2 className="text-sm font-semibold text-[#1F2937]">全部会话</h2>
+        <span className="text-xs text-[#9CA3AF]">{records.length} 条</span>
+      </div>
+      <div className="flex-1 space-y-2 overflow-y-auto pr-1">
+        {records.length === 0 && <p className="px-2 py-8 text-center text-xs text-[#9CA3AF]">暂无会话，请先导入内容</p>}
+        {records.map((record) => {
+          const Icon = sourceIcon(record.sourceType);
+          const active = record.id === selectedId;
+          const confirming = confirmingId === record.id;
+          // 微信聊天对象显示名称首字作为头像位：微信聊天库不导出头像文件，这里不做假图。
+          const initial = (record.chatProfile?.displayName || record.title || '').trim().slice(0, 1);
+          const added = record.mergeNotice?.added ?? 0;
+          return (
+            <div
+              key={record.id}
+              role="button"
+              tabIndex={0}
+              aria-pressed={active}
+              onClick={() => onSelect(record.id)}
+              onKeyDown={(event) => selectWithKeyboard(event, record.id)}
+              className={cn(
+                'w-full cursor-pointer rounded-xl border p-3.5 text-left outline-none transition-all',
+                'focus-visible:ring-2 focus-visible:ring-[#4F6BFF]/40',
+                active
+                  ? 'border-[#4F6BFF]/30 bg-gradient-to-r from-[#4F6BFF]/10 to-[#7C5CFF]/5 shadow-[inset_3px_0_0_#4F6BFF]'
+                  : 'border-transparent bg-white/45 hover:border-[#4F6BFF]/15 hover:bg-white/80'
+              )}
+            >
+              <div className="flex items-center gap-3">
+                {initial ? (
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#4F6BFF]/18 to-[#2DD4BF]/18 text-sm font-semibold text-[#1D4ED8]">
+                    {initial}
+                  </span>
+                ) : (
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#4F6BFF]/12 to-[#2DD4BF]/12 text-[#4F6BFF]">
+                    <Icon size={16} />
+                  </span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-[#1F2937]">
+                    {record.title}
+                    {added > 0 && (
+                      <span className="ml-1.5 rounded-full bg-[#16A34A]/12 px-1.5 py-0.5 align-middle text-[10px] font-medium text-[#15803D]">
+                        +{added}
+                      </span>
+                    )}
+                  </p>
+                  <p className="truncate text-xs text-[#9CA3AF]">{record.participants.join('、')}</p>
+                </div>
+                {active && !confirming && (
+                  <button
+                    type="button"
+                    aria-label="删除选中会话（保留导出文件）"
+                    title="仅删除应用内会话，不删除已导出的文件"
+                    onClick={(event) => {
+                      stop(event);
+                      setConfirmingId(record.id);
+                    }}
+                    onKeyDown={stop}
+                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#9CA3AF] transition hover:bg-[#EF4444]/10 hover:text-[#DC2626]"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
+              </div>
+
+              {confirming ? (
+                <div className="mt-3 flex items-center justify-between gap-2 rounded-lg bg-[#EF4444]/6 px-2.5 py-2">
+                  <span className="text-[11px] font-medium text-[#B91C1C]">仅删除应用内会话？导出文件会保留</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        stop(event);
+                        setConfirmingId(undefined);
+                      }}
+                      onKeyDown={stop}
+                      className="flex cursor-pointer items-center gap-1 rounded-md bg-white/80 px-2 py-1 text-[11px] text-[#4B5563] transition hover:bg-white"
+                    >
+                      <X size={11} /> 取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        stop(event);
+                        onDelete(record.id);
+                        setConfirmingId(undefined);
+                      }}
+                      onKeyDown={stop}
+                      className="flex cursor-pointer items-center gap-1 rounded-md bg-[#DC2626] px-2 py-1 text-[11px] font-medium text-white transition hover:bg-[#B91C1C]"
+                    >
+                      <Check size={11} /> 删除
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-full bg-white/70 px-2 py-0.5 text-[11px] font-medium text-[#4B5563]">
+                      {sourceLabel(record.sourceType)}
+                    </span>
+                    {record.mediaSummary && record.mediaSummary.total > 0 && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full bg-[#7C5CFF]/10 px-2 py-0.5 text-[11px] font-medium text-[#6D28D9]"
+                        title={`共 ${record.mediaSummary.total} 个媒体附件，其中 ${record.mediaSummary.available} 个可查看`}
+                      >
+                        <ImageIcon size={10} /> {record.mediaSummary.available}/{record.mediaSummary.total} 媒体
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] text-[#9CA3AF]">
+                    {record.segments.length} 段 · {formatTime(record.startedAt)}
+                  </span>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
