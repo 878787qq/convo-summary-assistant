@@ -94,16 +94,18 @@ git push -u origin main
 git push origin --tags
 ```
 
-> ⚠️ **当前直接推送会失败**：仓库里有
-> `apps/desktop/src-tauri/resources/wechat-export/core/bin/ffmpeg.exe`，
-> 大小约 105 MB，超过 GitHub 单文件 100 MB 的硬限制。
+> ✅ **大文件已用 Git LFS 跟踪**：
+> `apps/desktop/src-tauri/resources/wechat-export/core/bin/ffmpeg.exe`（约 105 MB）
+> 在仓库里是 LFS 指针，真实文件放在 `.git/lfs/objects/`，随推送一起上传。
 >
-> 两种处理方式：
+> **新电脑第一次使用**：
 >
-> 1. 安装 **Git LFS**（<https://git-lfs.com/>），把该文件转为 LFS 对象后再推；
-> 2. 把该文件排除出 Git，本地保留（构建时仍然可用），仓库只存源码与文档。
+> 1. 先装 Git LFS（<https://git-lfs.com/>），执行一次 `git lfs install`；
+> 2. 再 `git clone`，否则拿到的是 134 字节的指针文件；
+> 3. 如果 clone 后 ffmpeg 很小，执行 `git lfs pull` 还原。
 >
-> 未处理前，建议只在本机使用 Git，不要执行 `git push`。
+> GitHub 免费账号的 LFS 额度为 1 GB 存储、每月 1 GB 流量；
+> 这个仓库只用一个约 105 MB 的对象，正常使用足够。
 
 ## 七、工具与网址
 
