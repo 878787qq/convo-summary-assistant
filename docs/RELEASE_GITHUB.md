@@ -120,6 +120,8 @@ cd /d/Users/Administrator/Downloads/convo-summary-assistant
 4. 等 `releases/latest/download/latest.json` 可匿名拉到，且版本号正确；
 5. 用 `Range: bytes=0-0` 探安装包真实体积，必须与本地一致；
 6. 若 GitHub 把资产名里的空格换成了点号导致地址 404，自动改写 `latest.json` 的 `url` 并重传。
+   > 实测 GitHub 一定会把 `Convo Insight_…` 存成 `Convo.Insight_…`，所以脚本**上传时就把空格换成点号**，
+   > `make-latest-json.mjs` 生成地址时同样用点号。两边一致，正常发版不会走到重传这一步。
 
 > 本机必须走代理，而 Node 24 的 `fetch` 默认不读 `HTTP_PROXY`；
 > 脚本会自动带 `NODE_USE_ENV_PROXY=1` 重启自身，不用手动设。
@@ -186,6 +188,8 @@ curl --ssl-no-revoke -sL https://github.com/878787qq/convo-summary-assistant/rel
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | 点检查更新提示「还没有可用的发布版本」 | `latest.json` 不存在，或 Release 是草稿/预发布 | 检查 Release 状态与资产列表 |
+| 提示找不到安装包（404） | 资产名里的空格被 GitHub 换成点号，清单 url 对不上 | 重跑 `publish-release.cmd`（已自动规范化文件名）；或把清单 url 改成点号版本 |
+| 刚发完几分钟内客户端仍报 404 | 清单走 CDN，`releases/download/<tag>/latest.json` 有短暂缓存 | 等 5~10 分钟自动失效；需要立刻验证就用 `?t=时间戳` 加参数，或走 API 读资产内容 |
 | 提示「签名校验失败」 | 用的私钥与 exe 里公钥不是一对 | 用 `convo-insight-0.4.0.key` 重签；确认 `tauri.conf.json` 的 pubkey 与之匹配 |
 | 检查更新一直「已是最新」 | 版本号没升，或 `version` 带了 `v` | 升版本号重新构建 |
 | 更新下载卡住/超时 | 安装包里含 LLM 运行库，体积大 | 见下节 |

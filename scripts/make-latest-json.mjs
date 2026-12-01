@@ -76,8 +76,10 @@ if (signature === '') fail('签名文件是空的，重新构建一次');
 const bytes = readFileSync(installerPath);
 const sha256 = createHash('sha256').update(bytes).digest('hex');
 
-// GitHub 资产名里的空格必须编码，否则更新器请求 404。
-const url = `https://github.com/${REPO}/releases/download/${tag}/${encodeURIComponent(installer)}`;
+// GitHub 会把上传资产名里的空格替换成点号（0.4.0 实测：Convo Insight_… → Convo.Insight_…），
+// 所以地址必须用点号版本；写成 %20 反而 404。publish 脚本另有双向兜底。
+const assetName = installer.replace(/ /g, '.');
+const url = `https://github.com/${REPO}/releases/download/${tag}/${encodeURIComponent(assetName)}`;
 
 const payload = {
   version,

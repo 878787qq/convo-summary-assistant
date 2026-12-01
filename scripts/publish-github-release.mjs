@@ -240,7 +240,13 @@ async function removeAsset(name) {
   return true;
 }
 
-await upload(installerPath, basename(installerPath), 'application/octet-stream');
+// GitHub 会把上传资产名里的空格替换成点号，导致 latest.json 里的地址对不上。
+// 干脆上传前就规范化，第一次上传的名字与清单里的 url 完全一致，不触发重传。
+const assetName = basename(installerPath).replace(/ /g, '.');
+if (assetName !== basename(installerPath)) {
+  console.log(`    资产名去空格：${basename(installerPath)} → ${assetName}`);
+}
+await upload(installerPath, assetName, 'application/octet-stream');
 await upload(latestPath, 'latest.json', 'application/json');
 
 console.log('');
@@ -268,25 +274,29 @@ async function fetchLatestJson() {
   }
 }
 
-// releases/latest 指向有延迟，最多等 30 秒
-let latest = { ok: false, status: '未就绪' };
-for (let attempt = 0; attempt < 6; attempt += 1) {
-  latest = await fetchLatestJson();
-  if (latest.ok && latest.json.version === version) break;
-  if (attempt < 5) await sleep(5000);
+// 清单走 CDN，刚上传时可能还返回旧内容：判断以 API 上的真实资产为准
+async function fetchAuthoritative() {
+  const assets = await listAssets();
+  const hit = assets.find((item) => item.name === 'latest.json');
+  if (!hit) return { ok: false, status: 'Release 里没有 latest.json 资产' };
+  const response = await fetch(`${API}/repos/${REPO}/releases/assets/${hit.id}`, {
+    headers: { ...headers, Accept: 'application/octet-stream' }
+  });
+  if (!response.ok) return { ok: false, status: `HTTP ${response.status}` };
+  const text = await response.text();
+  try {
+    return { ok: true, json: JSON.parse(text) };
+  } catch {
+    return { ok: false, status: '不是合法 JSON' };
+  }
 }
 
-if (!latest.ok) {
-  fail(
-    `拉不到 latest.json（${latest.status}）。\n` +
-      '  常见原因：Release 被标成 pre-release 或 draft（releases/latest 会跳过），\n' +
-      `  或 CDN 还没刷新，稍等 1~2 分钟后重跑本脚本。\n  地址：${SITE}/releases/latest`
-  );
+let auth = await fetchAuthoritative();
+if (!auth.ok) fail(`读不到 Release 里的 latest.json：${auth.status}`);
+if (auth.json.version !== version) {
+  fail(`latest.json 的版本是 ${auth.json.version}，不是 ${version}，检查资产是否传对`);
 }
-if (latest.json.version !== version) {
-  fail(`latest.json 的版本是 ${latest.json.version}，不是 ${version}，检查资产是否传对`);
-}
-console.log(`    ✓ latest.json 可匿名下载，version = ${latest.json.version}`);
+console.log(`    ✓ 资产内容正确，version = ${auth.json.version}`);
 
 // 用 Range 请求探真实体积，避免把 69MB 拉下来
 async function probe(url) {
@@ -299,28 +309,43 @@ async function probe(url) {
   return { status: response.status, size };
 }
 
-const declared = latest.json.platforms['windows-x86_64'].url;
+const declared = auth.json.platforms['windows-x86_64'].url;
+const acceptable = (result) => (result.status === 206 || result.status === 200) && result.size === installerSize;
 let probed = await probe(declared);
+let activeUrl = declared;
 
-if (!(probed.status === 206 || probed.status === 200) || probed.size !== installerSize) {
-  // GitHub 会把资产名里的空格换成点号，导致 latest.json 的 %20 地址 404
-  const dotted = declared.replace(/%20/g, '.');
-  if (dotted !== declared) {
-    const retry = await probe(dotted);
-    if ((retry.status === 206 || retry.status === 200) && retry.size === installerSize) {
-      console.log('    ! 安装包地址里的空格被 GitHub 换成了点号，自动修正 latest.json 并重传');
-      latest.json.platforms['windows-x86_64'].url = dotted;
-      writeFileSync(latestPath, `${JSON.stringify(latest.json, null, 2)}\n`);
-      await removeAsset('latest.json');
-      await upload(latestPath, 'latest.json', 'application/json');
-      probed = retry;
-    }
+// 只改文件名部分，别把域名里的点也换掉
+function nameVariant(url, mode) {
+  const parsed = new URL(url);
+  const base = decodeURIComponent(parsed.pathname.split('/').pop());
+  const name = mode === 'dot' ? base.replace(/ /g, '.') : base.replace(/\./g, ' ');
+  parsed.pathname = parsed.pathname.replace(/[^/]+$/, encodeURIComponent(name));
+  return parsed.toString();
+}
+
+if (!acceptable(probed)) {
+  // GitHub 会把资产名里的空格换成点号，两个写法都试一次
+  const variants = [nameVariant(declared, 'dot'), nameVariant(declared, 'space')].filter(
+    (item) => item !== declared
+  );
+  for (const variant of variants) {
+    const retry = await probe(variant);
+    if (!acceptable(retry)) continue;
+    console.log('    ! 安装包地址的文件名写法与 GitHub 资产名不一致，自动修正 latest.json 并重传');
+    auth.json.platforms['windows-x86_64'].url = variant;
+    writeFileSync(latestPath, `${JSON.stringify(auth.json, null, 2)}\n`);
+    await removeAsset('latest.json');
+    await upload(latestPath, 'latest.json', 'application/json');
+    probed = retry;
+    activeUrl = variant;
+    auth = await fetchAuthoritative();
+    break;
   }
 }
 
-if (!(probed.status === 206 || probed.status === 200)) {
+if (!acceptable(probed)) {
   fail(
-    `安装包地址打不开（HTTP ${probed.status}）：\n  ${latest.json.platforms['windows-x86_64'].url}\n` +
+    `安装包地址打不开（HTTP ${probed.status}）：\n  ${declared}\n` +
       '  检查 Release 里是否有该 .exe，资产名必须与 latest.json 的 url 完全对应。'
   );
 }
@@ -331,6 +356,25 @@ if (probed.size !== installerSize) {
   );
 }
 console.log(`    ✓ 安装包可下载，${(probed.size / 1048576).toFixed(1)} MB 与本地一致`);
+
+// 清单走 CDN，可能还在缓存旧内容；确认客户端实际拿到的地址就是能下载的那个
+{
+  let fresh = false;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const again = await fetchLatestJson();
+    if (again.ok && again.json.platforms['windows-x86_64'].url === activeUrl) {
+      fresh = true;
+      break;
+    }
+    if (attempt < 5) await sleep(5000);
+  }
+  if (fresh) {
+    console.log('    ✓ 客户端拿到的地址已正确');
+  } else {
+    console.log('    · CDN 还在缓存旧清单（一般几分钟内失效），期间点「检查更新」可能报找不到包'); 
+    console.log(`      CDN 刷新后会指向：${activeUrl}`);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 6. 收尾
