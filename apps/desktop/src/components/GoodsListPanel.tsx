@@ -15,20 +15,24 @@ import {
   GOODS_LIST_MAX,
   type GoodsList
 } from '../services/goodsList';
+import type { GoodsSelection } from '../services/goodsSelection';
 
 interface GoodsListPanelProps {
   open: boolean;
   records: ConversationRecord[];
   /** 从会话页打开时，自动勾选当前会话。 */
   focusRecordId?: string;
+  /** 上次确认过的选择：重新打开面板时回显，不清空用户已勾的会话。 */
+  initialSelection?: GoodsSelection;
   onClose: () => void;
-  onPreview: (lists: GoodsList[]) => void;
+  onPreview: (lists: GoodsList[], remarks: Record<string, string>) => void;
 }
 
 export default function GoodsListPanel({
   open,
   records,
   focusRecordId,
+  initialSelection,
   onClose,
   onPreview
 }: GoodsListPanelProps) {
@@ -39,8 +43,15 @@ export default function GoodsListPanel({
 
   useEffect(() => {
     if (!open) return;
-    const exists = focusRecordId && lists.some((list) => list.recordId === focusRecordId);
-    setSelected(exists ? [focusRecordId!] : []);
+    const valid = new Set(lists.map((list) => list.recordId));
+    // 回显上次勾选，剔除已经不存在的会话；从会话页点进来时把当前会话顶到最前，
+    // 但不覆盖用户之前选的其他会话——否则「再补一条」会把手上的选择清空。
+    const keep = (initialSelection?.recordIds ?? []).filter((id) => valid.has(id));
+    if (focusRecordId && valid.has(focusRecordId) && !keep.includes(focusRecordId)) {
+      keep.unshift(focusRecordId);
+    }
+    setSelected(keep.slice(0, GOODS_LIST_MAX));
+    setRemarks({ ...(initialSelection?.remarks ?? {}) });
     setLimitHit(false);
   }, [open, focusRecordId, records]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -73,7 +84,8 @@ export default function GoodsListPanel({
       selectedLists.map((list) => ({
         ...list,
         remark: (remarks[list.recordId] ?? list.remark).trim()
-      }))
+      })),
+      remarks
     );
   };
 

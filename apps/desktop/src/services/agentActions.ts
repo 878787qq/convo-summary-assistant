@@ -95,7 +95,7 @@ export const AGENT_ACTIONS: AgentAction[] = [
     hint: 'Word / PDF / 图片',
     prompt: '把货品清单生成可打印文件。',
     run: 'print',
-    blockedLabel: '先勾选清单'
+    blockedLabel: '暂无清单'
   },
   {
     id: 'tasks',
@@ -169,6 +169,9 @@ export interface AgentContext {
   openTasks: Array<{ title: string; dueAt?: string }>;
   goodsSessionCount: number;
   goodsItemCount: number;
+  /** 用户已在清单面板确认过的份数与货品项数；0 表示还没选过，打印前需要先勾选。 */
+  selectedGoodsCount: number;
+  selectedGoodsItemCount: number;
   bridge: { loggedIn: boolean; remaining: number } | null;
   /** 本机导出目录数量（批量导入用）。 */
   batchCandidateCount: number;
@@ -258,10 +261,19 @@ export function buildInstantAnswer(action: AgentAction, ctx: AgentContext): Agen
       if (!ctx.goodsSessionCount) {
         return withAction(action, '现在还没有可打印的清单。先点「货品清单」勾选会话生成一次，再回来打印。');
       }
+      // 没有确认过的选择时不硬塞全量：打印只认面板里勾的那几条，先让用户去勾。
+      if (!ctx.selectedGoodsCount) {
+        return {
+          text: [
+            '已打开货品清单面板：打印只会用你勾选的那几条，不会把全部会话都打进去。',
+            '勾选后点「进入预览」，再生成 Word / PDF / 图片。'
+          ].join('\n')
+        };
+      }
       return {
         text: [
-          '已按当前清单打开打印预览。',
-          '可以改份数、单双面与分栏；导出的 Word 与这里看到的排版一致（同一套分栏算法）。'
+          `已按你选的 ${ctx.selectedGoodsCount} 份清单（${ctx.selectedGoodsItemCount} 项货品）打开打印预览。`,
+          '想换选择就点右侧「货品清单」重新勾选；预览里可改单双面与分栏。'
         ].join('\n')
       };
 

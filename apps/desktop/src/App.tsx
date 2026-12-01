@@ -87,6 +87,13 @@ import { isCancelBatchImport, looksLikeBatchImportCommand, parseBatchImportQuest
 import { chatKeyOf, findMergeTarget, mergeRecord } from './services/mergeImport';
 import { looksLikeWeChatFetchCommand } from './services/wechatFetchIntent';
 import { buildGoodsLists, formatGoodsCount, goodsListCommand, type GoodsList } from './services/goodsList';
+import {
+  loadGoodsSelection,
+  resolveGoodsSelection,
+  saveGoodsSelection,
+  staleSelectionCount,
+  type GoodsSelection
+} from './services/goodsSelection';
 import { appendExportHistory, clearExportHistory, loadExportHistory, type ExportHistoryEntry } from './services/exportHistory';
 import { clearExportPreferences } from './services/wechatExportPreferences';
 import { isDesktopRuntime } from './services/wechatExport';import { clearMediaAssets, deleteRecordMedia, mediaStoreAvailable, putMediaAssets } from './services/mediaStore';
@@ -150,6 +157,11 @@ export default function App() {
   const [goodsOpen, setGoodsOpen] = useState(false);
   const [goodsFocusId, setGoodsFocusId] = useState<string | undefined>();
   const [goodsPreview, setGoodsPreview] = useState<GoodsList[] | null>(null);
+  /**
+   * 用户在清单面板确认过的选择（会话 ID + 备注）。
+   * 打印动作只读它，绝不直接拿全部清单——否则「选 5 份」会被打成 10 份。
+   */
+  const [goodsSelection, setGoodsSelection] = useState<GoodsSelection>(() => loadGoodsSelection());
   const [lastBatch, setLastBatch] = useState<BatchSummary | null>(null);
   const [consentOpen, setConsentOpen] = useState(false);
   /** agent 的「抓取微信聊天记录」窗口。 */
@@ -1189,21 +1201,27 @@ export default function App() {
     );
   };
 
-  const agentContext = (extra: Partial<AgentContext> = {}): AgentContext => ({
-    conversationCount: records.length,
-    recentTitles: [...records]
-      .slice(-5)
-      .reverse()
-      .map((record) => record.title),
-    openTasks: tasks
-      .filter((task) => task.status === 'open')
-      .map((task) => ({ title: task.title, dueAt: task.dueAt })),
-    goodsSessionCount: goodsLists.length,
-    goodsItemCount: goodsLists.reduce((sum, list) => sum + list.items.length, 0),
-    bridge: null,
-    batchCandidateCount: 0,
-    ...extra
-  });
+  const agentContext = (extra: Partial<AgentContext> = {}): AgentContext => {
+    // 选择按当前清单现算：会话被删后自动失效，不会把不存在的会话算进份数。
+    const selected = resolveGoodsSelection(goodsLists, goodsSelection);
+    return {
+      conversationCount: records.length,
+      recentTitles: [...records]
+        .slice(-5)
+        .reverse()
+        .map((record) => record.title),
+      openTasks: tasks
+        .filter((task) => task.status === 'open')
+        .map((task) => ({ title: task.title, dueAt: task.dueAt })),
+      goodsSessionCount: goodsLists.length,
+      goodsItemCount: goodsLists.reduce((sum, list) => sum + list.items.length, 0),
+      selectedGoodsCount: selected.length,
+      selectedGoodsItemCount: selected.reduce((sum, list) => sum + list.items.length, 0),
+      bridge: null,
+      batchCandidateCount: 0,
+      ...extra
+    };
+  };
 
   const askAgent = async (text: string) => {
     const id = resolveChat();
@@ -1230,7 +1248,19 @@ export default function App() {
 
     if (action.run === 'fetch') setFetchOpen(true);
     if (action.run === 'goods') openGoodsPanel();
-    if (action.run === 'print' && goodsLists.length > 0) setGoodsPreview(goodsLists);
+    if (action.run === 'print') {
+      // 只打用户勾过的那几条：以前这里直接用了全量 goodsLists，
+      // 结果面板里选 5 份，从智能体侧打印却变成全部 10 份。
+      const selected = resolveGoodsSelection(goodsLists, goodsSelection);
+      if (selected.length > 0) {
+        setGoodsPreview(selected);
+      } else {
+        const stale = staleSelectionCount(goodsLists, goodsSelection);
+        if (stale > 0) setToast(`之前选中的 ${stale} 份清单已不在，请重新勾选要打印的会话`);
+        else if (goodsLists.length > 0) setToast('先勾选要打印的清单，再进预览');
+        openGoodsPanel();
+      }
+    }
     if (action.id === 'bridge') {
       const status = await startBridge().catch(() => null);
       extra.bridge = status
@@ -1579,8 +1609,20 @@ export default function App() {
         open={goodsOpen}
         records={records}
         focusRecordId={goodsFocusId}
+        initialSelection={goodsSelection}
         onClose={() => setGoodsOpen(false)}
-        onPreview={(lists) => {
+        onPreview={(lists, remarks) => {
+          // 确认过就记住：之后从智能体侧点「生成打印文件」只复现这几份，
+          // 不会退化成「全部会话」，也不会因为本轮预览关掉就丢失选择。
+          // 备注只留仍被选中、且填过内容的会话，取消勾选即视为放弃其备注。
+          const kept: Record<string, string> = {};
+          for (const list of lists) {
+            const text = remarks[list.recordId] ?? list.remark;
+            if (text.trim() !== '') kept[list.recordId] = text;
+          }
+          const selection: GoodsSelection = { recordIds: lists.map((list) => list.recordId), remarks: kept };
+          setGoodsSelection(selection);
+          saveGoodsSelection(selection);
           setGoodsOpen(false);
           setGoodsPreview(lists);
         }}

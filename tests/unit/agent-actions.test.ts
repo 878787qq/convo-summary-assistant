@@ -18,6 +18,8 @@ const context: AgentContext = {
   ],
   goodsSessionCount: 2,
   goodsItemCount: 27,
+  selectedGoodsCount: 2,
+  selectedGoodsItemCount: 27,
   bridge: { loggedIn: true, remaining: 7 },
   batchCandidateCount: 4
 };
@@ -113,5 +115,33 @@ describe('功能按钮的前置条件', () => {
     expect(speaker.tab).toBe('speaker');
     const answer = buildInstantAnswer(speaker, context);
     expect(answer.action).toMatchObject({ tab: 'speaker' });
+  });
+});
+
+describe('打印只看已勾选的清单', () => {
+  const print = findAgentAction('print')!;
+
+  it('还没选过清单时，打印先去让用户勾选，不说「已打开预览」', () => {
+    const answered = buildInstantAnswer(print, {
+      ...context,
+      selectedGoodsCount: 0,
+      selectedGoodsItemCount: 0
+    });
+    expect(answered.text).toContain('已打开货品清单面板');
+    expect(answered.text).not.toContain('打印预览');
+  });
+
+  it('回复里的份数与货品项数来自已选清单，而不是全部会话', () => {
+    const answered = buildInstantAnswer(print, {
+      ...context,
+      goodsSessionCount: 10,
+      goodsItemCount: 44,
+      selectedGoodsCount: 5,
+      selectedGoodsItemCount: 22
+    });
+    expect(answered.text).toContain('5 份清单');
+    expect(answered.text).toContain('22 项货品');
+    expect(answered.text).not.toContain('10 份');
+    expect(answered.text).not.toContain('44 项');
   });
 });

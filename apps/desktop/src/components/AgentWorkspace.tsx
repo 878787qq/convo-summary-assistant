@@ -39,6 +39,7 @@ const ACTION_ICONS: Record<AgentActionId, typeof FileText> = {
 const ACTION_BADGE: Partial<Record<AgentActionId, string>> = {
   'fetch-wechat': '需本机确认',
   goods: '需勾选',
+  print: '按已勾选',
   'batch-dir': '需确认'
 };
 
