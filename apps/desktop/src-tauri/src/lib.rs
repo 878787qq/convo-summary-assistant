@@ -17,6 +17,8 @@ pub fn run() {
             commands::file::inspect_export_directory,
             commands::file::list_export_directories,
             commands::file::open_local_path,
+            commands::file::open_external_url,
+            commands::app_info::app_install_kind,
             commands::file::open_export_directory,
             commands::file::list_open_with_apps,
             commands::file::open_file_with,

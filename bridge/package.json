@@ -1,6 +1,6 @@
 {
   "name": "convo-wechat-bridge",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Convo Insight 的微信通道桥接层：用 stdio JSON 行协议给桌面端提供收发能力",

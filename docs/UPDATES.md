@@ -1,13 +1,13 @@
 # 桌面端更新发布流程
 
-> **0.3.0 当前发布方式：手动替换，不提供自动更新。**
+> **0.4.0 起发布方式：GitHub Releases + 签名自动更新。**
 >
-> 应用内「隐私与智能体设置 → 关于与版本」已明确写明这一点，界面不再提供「检查更新」按钮。
-> 升级流程只有三步：关闭软件 → 备份旧 exe → 用新的 `convo-summary-assistant.exe` 覆盖。
-> 每次发布都在 `release-log/` 记录提交号、构建时间、exe SHA256 与备份路径。
+> 应用内「隐私与智能体 → 关于与版本」提供「检查更新」，启动时也会静默检查一次；
+> 更新包从 `releases/latest/download/latest.json` 读取，下载后用内置公钥验证 minisign 签名，
+> 签名不符直接拒绝安装。
 >
-> 下文「密钥 / 发布步骤 / 更新清单」描述的是**未来**启用签名自动更新的方案，
-> 当前版本不执行、不生成签名、不上传更新包；`plugins.updater.endpoints` 仍是占位地址。
+> 发版流程见 `docs/RELEASE_GITHUB.md`；Windows 代码签名证书见 `docs/CODE_SIGNING.md`。
+> 便携版手动替换仍然保留（`F:\Convo Insight\convo-summary-assistant.exe`），两条路都可用。
 
 ## 密钥
 

@@ -48,7 +48,21 @@ git switch main             # 回到稳定版
 git merge feature/xxx       # 确认没问题再合并
 ```
 
-## 四、发布一次（手动替换 exe）
+## 四、发布一次
+
+0.4.0 起有两条发布路线，按需要选：
+
+### 路线 A：正式发版（自动更新，推荐）
+
+完整步骤见 **`docs/RELEASE_GITHUB.md`**，概括为：
+
+1. 升版本号（12 处，脚本在文档里）
+2. `npx tauri build --bundles nsis`（带 `TAURI_SIGNING_PRIVATE_KEY`，产出安装包 + `.sig`）
+3. `node scripts/make-latest-json.mjs --notes "…"`
+4. 在 GitHub 建 Release，上传安装包与 `latest.json`（不要勾 Pre-release）
+5. 用旧版软件点「检查更新」验证
+
+### 路线 B：只想更新本机便携版
 
 ```bash
 # 1. 构建（必须用 tauri CLI，不要只用 cargo build）
@@ -68,11 +82,13 @@ pnpm release:log -- --backup "F:\\Convo Insight\\convo-summary-assistant.exe.bak
 
 # 4. 提交记录并打标签
 git add -A
-git commit -m "chore: 记录 0.3.0 发布"
-git tag -a "v0.3.0-build-$(date +%Y%m%d-%H%M)" -m "0.3.0 手动替换构建"
+git commit -m "chore: 记录 0.4.0 发布"
+git tag -a "v0.4.0-build-$(date +%Y%m%d-%H%M)" -m "0.4.0 构建"
 ```
 
-标签只是 Git 的存档贴纸，**不是**软件对外版本号；版本号仍保持 0.3.0。
+> 注意：便携版跑自动更新时，安装包会装到系统默认位置，**不会替换解压目录里的 exe**。
+> 「关于与版本」会明确提示这一点。想继续用便携版，就按路线 B 手动替换。
+
 
 ## 五、出问题怎么回滚
 

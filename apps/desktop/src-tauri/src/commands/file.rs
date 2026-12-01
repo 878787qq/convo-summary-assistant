@@ -652,6 +652,49 @@ fn open_path_with_system(target: &Path) -> Result<(), String> {
     .map_err(|error| format!("无法打开本机目录: {}", error))
 }
 
+/// 用系统默认浏览器打开 http/https 链接。
+///
+/// 只放行 http(s)：前端能传什么完全由前端决定，若不过滤就等于给了一个
+/// 「任意协议启动器」，`file://`、`ms-settings:` 之类都能被唤起。
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("只支持打开 http/https 链接".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        let operation = wide("open");
+        let target = wide(trimmed);
+        // ShellExecuteW 的历史约定：返回值 > 32 才算成功。
+        let result = unsafe {
+            ShellExecuteW(
+                0,
+                operation.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if result <= 32 {
+            return Err(format!("系统未能打开浏览器（错误码 {}）", result));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        spawn_visible({
+            let mut command = Command::new("xdg-open");
+            command.arg(trimmed);
+            command
+        })
+        .map_err(|error| format!("无法打开浏览器: {}", error))
+    }
+}
+
 /// 目标是否位于某个导出根目录内（大小写与分隔符不敏感）。
 fn within_export_root(target: &Path, roots: &[PathBuf]) -> bool {
     let target = target.to_string_lossy().to_lowercase().replace('/', "\\");

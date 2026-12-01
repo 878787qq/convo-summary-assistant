@@ -1,7 +1,7 @@
 {
   "name": "convo-summary-assistant",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "packageManager": "pnpm@9.12.0",
   "repository": {
     "type": "git",
@@ -20,6 +20,7 @@
     "tauri:dev": "pnpm --filter @convo/desktop tauri",
     "package:desktop": "node scripts/build-desktop-with-backup.mjs",
     "release:log": "node scripts/release-log.mjs",
+    "release:latest": "node scripts/make-latest-json.mjs",
     "archive:desktop": "node scripts/archive-desktop-build.mjs",
     "package:web": "pnpm --filter @convo/web build",
     "test": "vitest run",

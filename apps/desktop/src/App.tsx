@@ -31,6 +31,8 @@ import TaskCenter from './components/TaskCenter';
 import AboutPanel from './components/AboutPanel';
 import WechatBridgePanel from './components/WechatBridgePanel';
 import { onBridgeEvent, sendBridgeText, startBridge } from './services/wechatBridge';
+import { checkForUpdate } from './services/updateService';
+import { loadUpdatePreferences, markCheckedAt } from './services/updatePreferences';
 import { loadUiMode, saveUiMode, type UiMode } from './services/uiMode';
 import {
   buildAgentTurns,
@@ -184,6 +186,22 @@ export default function App() {
       setTasks(merged);
       setSharedPath(await sharedTasksPath());
     })();
+  }, []);
+
+  // 启动后静默检查一次更新：不弹窗、不打断，只有确实有新版本时才在底部提示一句。
+  // 延迟 4 秒是为了避开启动时的模型探测与数据加载，别让两个网络请求挤在一起。
+  useEffect(() => {
+    if (!loadUpdatePreferences().autoCheck) return;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const response = await checkForUpdate();
+        markCheckedAt(Date.now());
+        if (response.available) {
+          setToast(`发现新版本 v${response.version}，到「隐私与智能体 → 关于与版本」更新。`);
+        }
+      })();
+    }, 4000);
+    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {

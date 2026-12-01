@@ -1,3 +1,4 @@
+pub mod app_info;
 pub mod export_merge;
 pub mod file;
 pub mod goods_export;
