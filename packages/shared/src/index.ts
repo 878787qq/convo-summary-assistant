@@ -1,3 +1,9 @@
+import type { AttachmentKind, MediaHighlight, MediaSummary } from './summary';
+
+// 摘要结构已冻结到 ./summary（含 SummaryV1 / SummaryResult / 各类条目类型），
+// 这里统一转出，外部一律从 '@convo/shared' 引用，不要直接引用子路径。
+export * from './summary';
+
 export type SourceType =
   | 'chat-import'
   | 'audio-import'
@@ -27,7 +33,6 @@ export const SUMMARY_PROMPT_VERSION = 4;
 
 /** 媒体附件的本地状态。只有 available 才会在界面上显示文件内容。 */
 export type MediaStatus = 'exported' | 'missing' | 'failed' | 'skipped' | 'unknown';
-export type AttachmentKind = 'image' | 'sticker' | 'voice' | 'video' | 'file' | 'other';
 
 /**
  * 附件元数据。文件本体不放在会话记录里（避免撑爆 localStorage / 同步包），
@@ -61,24 +66,6 @@ export interface MediaAttachment {
   viewable: boolean;
   /** 所属原文片段，摘要中的媒体引用点击后回到时间轴。 */
   segmentId?: string;
-}
-
-export interface MediaSummary {
-  total: number;
-  exported: number;
-  available: number;
-  missing: number;
-  failed: number;
-  byKind: Record<string, number>;
-}
-
-/** 摘要中的媒体引用：指向原文片段，点击可回到时间轴。 */
-export interface MediaHighlight {
-  segmentId: string;
-  attachmentId: string;
-  fileName: string;
-  kind: AttachmentKind;
-  label: string;
 }
 
 export interface KeyPointPart {
@@ -234,56 +221,6 @@ export interface ConversationRecord {
   mergeNotice?: MergeNotice;
 }
 
-export interface TodoItem {
-  text: string;
-  dueAt?: string;
-  owner?: string;
-  segmentId?: string;
-}
-
-export interface AmountItem {
-  value: number;
-  currency?: string;
-  /** 说明这笔数字的口径，例如「每斤让价」；总额时不填。 */
-  note?: string;
-  context: string;
-  segmentId?: string;
-}
-
-export interface CommitmentItem {
-  text: string;
-  owner?: string;
-  dueAt?: string;
-  segmentId?: string;
-}
-
-export interface Citation {
-  segmentId: string;
-  quote: string;
-}
-
-export interface SummaryResult {
-  conversationId: string;
-  brief: string;
-  keyPoints: string[];
-  decisions: string[];
-  todos: TodoItem[];
-  amounts: AmountItem[];
-  commitments: CommitmentItem[];
-  citations: Citation[];
-  generatedAt: string;
-  promptVersion: number;
-  /** 摘要中提及的媒体附件（只含引用，不含文件本体）。 */
-  mediaHighlights?: MediaHighlight[];
-  mediaSummary?: MediaSummary;
-  /**
-   * 与 keyPoints 同索引的媒体引用。每条要点文本里的 [图片] / [表情] 等占位符，
-   * 按出现顺序对应这里同一索引下的附件；只存引用，不存文件本体。
-   * 旧摘要没有该字段时，前端按原文片段自行回退关联。
-   */
-  keyPointMedia?: MediaHighlight[][];
-}
-
 export interface SyncEnvelope {
   envelopeId: string;
   deviceId: string;
@@ -312,14 +249,6 @@ export function createId(prefix = 'id'): string {
 
 export function nowIso(): string {
   return new Date().toISOString();
-}
-
-export function simpleHash(input: string): string {
-  let hash = 5381;
-  for (let i = 0; i < input.length; i += 1) {
-    hash = ((hash << 5) + hash) ^ input.charCodeAt(i);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 /* ------------------------------------------------------------------ *

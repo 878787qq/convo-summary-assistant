@@ -18,6 +18,7 @@ const record = {
 } as ConversationRecord;
 
 const summary: SummaryResult = {
+  schemaVersion: 1,
   conversationId: 'conv_1', brief: '摘要', keyPoints: ['交报名表'], decisions: [],
   todos: [], amounts: [], commitments: [], citations: [],
   generatedAt: '2026-11-24T00:00:00.000Z', promptVersion: 2
@@ -52,7 +53,8 @@ describe('0.3.0 快照 v2 与备份兼容', () => {
   it('v2 备份原样带回任务，v1 备份补空任务数组', () => {
     const v2 = createBackupPayload({ records: [record], summaries: [summary], tasks: [task] });
     const parsed = JSON.parse(v2);
-    expect(parsed.version).toBe(2);
+    // 0.5.0 起快照升到 v3（摘要结构冻结），导出仍是 v1/v2 兼容读取
+    expect(parsed.version).toBe(3);
     expect(readBackupPayload(v2).tasks).toEqual([task]);
 
     const v1 = JSON.stringify({

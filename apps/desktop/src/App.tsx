@@ -25,6 +25,9 @@ import ImportBatchDialog from './components/ImportBatchDialog';
 import KnowledgeChat from './components/KnowledgeChat';
 import ProcessingQueue from './components/ProcessingQueue';
 import PrivacySettings from './components/PrivacySettings';
+import ModelCloudPanel from './components/ModelCloudPanel';
+import { findExpired, loadPrivacySettings, savePrivacySettings } from './services/privacyPolicy';
+import { queueSummaryChange } from './services/syncRunner';
 import SourceImportPanel from './components/SourceImportPanel';
 import SummaryViewer from './components/SummaryViewer';
 import TaskCenter from './components/TaskCenter';
@@ -55,6 +58,7 @@ import {
 import WeChatExportPanel from './components/WeChatExportPanel';
 import WeChatFetchDialog, { type FetchImportSummary } from './components/WeChatFetchDialog';
 import { askWithLocalModel, formatCreateTaskAnswer, parseCreateTaskCommand, processRecord } from './services/hubService';
+import { generateSummary } from './services/summaryEngine';
 import { findExactMessages, formatExactMessageAnswer } from './services/messageLocator';
 import { answerSpeakerQuestion } from './services/speakerQuery';
 import { resolveDeleteRecordIntent } from './services/deleteIntentResolver';
@@ -148,8 +152,41 @@ export default function App() {
   const [consentOpen, setConsentOpen] = useState(false);
   /** agent 的「抓取微信聊天记录」窗口。 */
   const [fetchOpen, setFetchOpen] = useState(false);
-  const [cloudEnabled, setCloudEnabled] = useState(false);
-  const [redactEnabled, setRedactEnabled] = useState(true);
+  const [cloudEnabled, setCloudEnabled] = useState(() => loadPrivacySettings().cloudEnabled);
+  const [redactEnabled, setRedactEnabled] = useState(() => loadPrivacySettings().redaction !== 'off');
+  /** 两个入口共用同一份策略：旧面板的两个开关写回 privacyPolicy，云端面板读同一份。 */
+  const changeCloudEnabled = (value: boolean) => {
+    setCloudEnabled(value);
+    savePrivacySettings({ ...loadPrivacySettings(), cloudEnabled: value });
+  };
+  /** 按保留策略清理：本机删除 + 云端墓碑（开启云同步时）。 */
+  const purgeExpired = async (): Promise<number> => {
+    const privacy = loadPrivacySettings();
+    const expired = findExpired(
+      records.map((record) => ({ id: record.id, createdAt: record.createdAt })),
+      privacy
+    );
+    if (expired.length === 0) return 0;
+    const deviceId = records[0]?.deviceId ?? 'desktop-local';
+    if (privacy.cloudEnabled) {
+      for (const id of expired) {
+        queueSummaryChange(id, null, deviceId, { deleted: true });
+      }
+    }
+    const gone = new Set(expired);
+    setRecords((current) => current.filter((record) => !gone.has(record.id)));
+    setSummaries((current) => current.filter((summary) => !gone.has(summary.conversationId)));
+    setTasks((current) =>
+      current.filter((task) => !(task.source?.conversationId && gone.has(task.source.conversationId)))
+    );
+    return expired.length;
+  };
+
+  const changeRedactEnabled = (value: boolean) => {
+    setRedactEnabled(value);
+    const current = loadPrivacySettings();
+    savePrivacySettings({ ...current, redaction: value ? (current.redaction === 'off' ? 'contact' : current.redaction) : 'off' });
+  };
   const [syncLabel, setSyncLabel] = useState('已就绪');
   const [exportHistory, setExportHistory] = useState<ExportHistoryEntry[]>(loadExportHistory);
   const [llmInfo, setLlmInfo] = useState<LlmInfo>({
@@ -363,10 +400,13 @@ export default function App() {
     withSync: boolean
   ): Promise<{ synced: boolean; error?: string }> => {
     if (!withSync) {
+      // 走模型引擎（未启用模型时自动回退规则摘要），失败不阻塞导入。
+      const outcome = await generateSummary({ record });
       setSummaries((current) => [
         ...current.filter((item) => item.conversationId !== record.id),
-        summarizeConversation(record)
+        outcome.summary
       ]);
+      if (outcome.warning) setToast(`摘要已生成（${outcome.warning}）`);
       return { synced: false };
     }
     const jobId = pushJob('summary', `摘要与索引：${record.title}`);
@@ -377,6 +417,7 @@ export default function App() {
         result.summary
       ]);
       updateJob(jobId, 100, 'done');
+      if (result.warning) setToast(`摘要已生成（${result.warning}）`);
       await syncRecord(record, record.deviceId, 'local-demo-secret');
       setSyncLabel('已同步');
       return { synced: true };
@@ -1483,12 +1524,24 @@ export default function App() {
               tasks={tasks}
               onRestore={handleRestoreBackup}
             />
+            <ModelCloudPanel
+              deviceId={records[0]?.deviceId ?? 'desktop-local'}
+              onToast={setToast}
+              onPurgeExpired={purgeExpired}
+              onSyncComplete={(result) => {
+                if (result.conflicts > 0) {
+                  setToast(`同步完成，${result.conflicts} 条冲突已按规则自动裁决`);
+                } else if (result.pushed + result.pulled > 0) {
+                  setToast(`同步完成：推送 ${result.pushed} 条，拉取 ${result.pulled} 条`);
+                }
+              }}
+            />
             <PrivacySettings
               records={records}
               cloudEnabled={cloudEnabled}
-              onCloudChange={setCloudEnabled}
+              onCloudChange={changeCloudEnabled}
               redactEnabled={redactEnabled}
-              onRedactChange={setRedactEnabled}
+              onRedactChange={changeRedactEnabled}
               onClear={handleClear}
               exportHistory={exportHistory}
               onOpenWeChatExport={() => setTab('wechat')}

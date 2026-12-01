@@ -22,6 +22,7 @@ const record: ConversationRecord = {
 };
 
 const summary: SummaryResult = {
+  schemaVersion: 1,
   conversationId: 'conv_1',
   brief: '简短摘要',
   keyPoints: ['你好'],

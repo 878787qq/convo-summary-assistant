@@ -1,5 +1,7 @@
 import {
   SUMMARY_PROMPT_VERSION,
+  SUMMARY_SCHEMA_VERSION,
+  fingerprintSegments,
   nowIso,
   type AmountItem,
   type Citation,
@@ -220,6 +222,7 @@ export function summarizeSegments(
     .join('；')}。${mediaPhrase}`;
 
   return {
+    schemaVersion: SUMMARY_SCHEMA_VERSION,
     conversationId,
     brief,
     keyPoints,
@@ -233,7 +236,18 @@ export function summarizeSegments(
     ...(media.summary.total > 0
       ? { mediaHighlights: media.highlights, mediaSummary: media.summary }
       : {}),
-    ...(keyPointMedia.some((refs) => refs.length > 0) ? { keyPointMedia } : {})
+    ...(keyPointMedia.some((refs) => refs.length > 0) ? { keyPointMedia } : {}),
+    meta: {
+      source: 'rule',
+      model: 'rule-based',
+      promptVersion: SUMMARY_PROMPT_VERSION,
+      inputChars: segments.reduce((total, segment) => total + segment.text.length, 0),
+      durationMs: 0,
+      truncated: false,
+      contentFingerprint: fingerprintSegments(
+        segments.map((segment) => ({ id: segment.id, text: segment.text }))
+      )
+    }
   };
 }
 

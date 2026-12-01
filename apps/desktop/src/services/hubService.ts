@@ -1,7 +1,8 @@
-import { answerQuestion, resolveDueDate, summarizeConversation, type QaAnswer } from '@convo/agents';
+import { answerQuestion, resolveDueDate, type QaAnswer } from '@convo/agents';
 import { buildIndex, searchIndex } from '@convo/rag';
 import type { Citation, ConversationRecord, SummaryResult, TaskItem } from '@convo/shared';
 import { askLocalModel } from './llmService';
+import { generateSummary } from './summaryEngine';
 import { tokenize } from '@convo/rag';
 
 export type QuestionIntent = 'meta' | 'task' | 'general';
@@ -118,6 +119,10 @@ function overlaps(questionTerms: string[], text: string): boolean {
 export interface ProcessResult {
   summary: SummaryResult;
   chunkCount: number;
+  /** 实际产出这条摘要的是谁：规则 / 本地模型 / 云端模型。 */
+  usedModel?: 'rule' | 'local-model' | 'cloud-model';
+  /** 降级原因（例如云端额度用尽），界面提示用。 */
+  warning?: string;
 }
 
 export function sleep(ms: number): Promise<void> {
@@ -132,14 +137,19 @@ export async function processRecord(
   await sleep(160);
   onProgress(38, '本地转写与切片');
   await sleep(220);
-  const summary = summarizeConversation(record);
-  onProgress(68, '摘要与字段抽取');
-  await sleep(180);
-  const index = buildIndex([record]);
+  // 摘要走模型引擎：未启用模型或调用失败时自动回退规则摘要，
+  // warning 会带回界面，让用户知道这条摘要不是模型生成的。
+  const outcome = await generateSummary({ record, onProgress: (progress, label) => onProgress(progress, label) });
   onProgress(92, '建立检索索引');
+  const index = buildIndex([record]);
   await sleep(120);
   onProgress(100, '完成');
-  return { summary, chunkCount: index.chunks.length };
+  return {
+    summary: outcome.summary,
+    chunkCount: index.chunks.length,
+    usedModel: outcome.usedModel,
+    warning: outcome.warning
+  };
 }
 
 /** 保留旧入口，仅供浏览器预览/兼容旧测试；桌面端走本地模型。 */

@@ -1,12 +1,42 @@
-import type { ConversationRecord, SummaryResult, TaskItem } from '@convo/shared';
+import { migrateSummary, normalizeSummary } from '@convo/shared';
+import type { ConversationRecord, SummaryResult, TaskItem, SummaryIssue } from '@convo/shared';
 
 // 0.3.0：快照升到 v2（新增 tasks）。v1 备份与 v1 localStorage 仍可读取并自动迁移，
 // 旧安装包导出的备份文件不会失效。
+// 0.5.0：快照升到 v3（摘要结构冻结为 SummaryV1）。读取时统一过 migrate + normalize，
+// 老摘要自动补齐 schemaVersion / meta，字段异常就地修正。
 const STORAGE_KEY = 'convo-assistant-snapshot-v2';
 const LEGACY_STORAGE_KEY = 'convo-assistant-snapshot-v1';
 const BACKUP_KIND = 'convo-local-snapshot';
-const BACKUP_VERSION = 2;
-const SUPPORTED_BACKUP_VERSIONS = [1, 2];
+const BACKUP_VERSION = 3;
+const SUPPORTED_BACKUP_VERSIONS = [1, 2, 3];
+
+/** 最近一次读取时发现的摘要问题，界面可用来提示「有 N 条摘要被修复」。 */
+let lastSummaryIssues: SummaryIssue[] = [];
+
+export function summaryLoadIssues(): SummaryIssue[] {
+  return [...lastSummaryIssues];
+}
+
+/**
+ * 把任意来源的摘要收敛到冻结结构。
+ * 单条彻底坏掉（没有 conversationId）时跳过该条，其余字段问题只记录不丢弃。
+ */
+function sanitizeSummaries(items: unknown[]): SummaryResult[] {
+  const out: SummaryResult[] = [];
+  const issues: SummaryIssue[] = [];
+  for (const item of items) {
+    try {
+      const result = normalizeSummary(migrateSummary(item));
+      out.push(result.summary);
+      issues.push(...result.issues);
+    } catch {
+      issues.push({ path: 'summary', reason: '缺少会话 ID，已跳过该条摘要' });
+    }
+  }
+  lastSummaryIssues = issues;
+  return out;
+}
 
 export interface Snapshot {
   records: ConversationRecord[];
@@ -96,12 +126,11 @@ export function readBackupPayload(text: string): Snapshot {
     throw new Error('备份文件缺少会话或摘要数据');
   }
   const tasks = Array.isArray(snapshot.tasks) ? snapshot.tasks : [];
-  if (!snapshot.records.every(isValidRecord) ||
-      !snapshot.summaries.every(isValidSummary) ||
-      !tasks.every(isValidTask)) {
-    throw new Error('备份文件中的会话、摘要或任务结构不完整');
+  if (!snapshot.records.every(isValidRecord) || !tasks.every(isValidTask)) {
+    throw new Error('备份文件中的会话或任务结构不完整');
   }
-  return { records: snapshot.records, summaries: snapshot.summaries, tasks };
+  // 摘要逐条修复：结构可修的修，彻底坏的跳过，不让一条坏数据毁掉整个备份。
+  return { records: snapshot.records, summaries: sanitizeSummaries(snapshot.summaries), tasks };
 }
 
 /** 从 localStorage 读快照；v1 存在而 v2 不存在时自动迁移，不丢数据。 */
@@ -113,7 +142,7 @@ function readSnapshot(): Snapshot {
       const parsed = JSON.parse(raw) as Snapshot;
       return {
         records: Array.isArray(parsed.records) ? parsed.records : [],
-        summaries: Array.isArray(parsed.summaries) ? parsed.summaries : [],
+        summaries: sanitizeSummaries(Array.isArray(parsed.summaries) ? parsed.summaries : []),
         tasks: Array.isArray(parsed.tasks) ? parsed.tasks : []
       };
     } catch {
@@ -126,7 +155,7 @@ function readSnapshot(): Snapshot {
       const parsed = JSON.parse(legacy) as Snapshot;
       const migrated: Snapshot = {
         records: Array.isArray(parsed.records) ? parsed.records : [],
-        summaries: Array.isArray(parsed.summaries) ? parsed.summaries : [],
+        summaries: sanitizeSummaries(Array.isArray(parsed.summaries) ? parsed.summaries : []),
         tasks: []
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
