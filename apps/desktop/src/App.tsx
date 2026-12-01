@@ -14,6 +14,7 @@ import {
 } from '@convo/shared';
 import { glassCardClass } from '@convo/ui';
 import AppShell, { type TabKey } from './components/AppShell';
+import AgentWorkspace, { AgentSidebar } from './components/AgentWorkspace';
 import ConsentDialog from './components/ConsentDialog';
 import ConversationList from './components/ConversationList';
 import ConversationTimeline from './components/ConversationTimeline';
@@ -30,6 +31,18 @@ import TaskCenter from './components/TaskCenter';
 import AboutPanel from './components/AboutPanel';
 import WechatBridgePanel from './components/WechatBridgePanel';
 import { onBridgeEvent, sendBridgeText, startBridge } from './services/wechatBridge';
+import { loadUiMode, saveUiMode, type UiMode } from './services/uiMode';
+import {
+  buildAgentTurns,
+  createAgentConversation,
+  loadAgentConversations,
+  makeAgentEntry,
+  saveAgentConversations,
+  titleFromPrompt,
+  type AgentConversation,
+  type AgentEntry
+} from './services/agentChatStore';
+import { buildInstantAnswer, type AgentAction, type AgentContext } from './services/agentActions';
 import {
   REMOTE_HELP,
   formatConversationReply,
@@ -74,6 +87,15 @@ import { seedRecords } from './services/seedData';
 import { clearEnvelopes, syncRecord } from './services/syncServer';
 import { storageRepository, type Snapshot } from './services/storageRepository';
 import { sharedTasksPath, syncSharedTasks, writeSharedTasks } from './services/taskStore';
+
+const TAB_LABELS: Record<TabKey, string> = {
+  workbench: '工作台',
+  conversations: '会话与摘要',
+  wechat: '微信本机导出',
+  tasks: '任务中心',
+  knowledge: '知识库问答',
+  settings: '隐私与智能体'
+};
 
 function initialRecords(): ConversationRecord[] {
   const snapshot = storageRepository.load();
@@ -141,6 +163,12 @@ export default function App() {
     note: '正在检查本地模型…'
   });
 
+  /** 操作方式：自己操作（页签） / 智能体（对话 + 右侧功能栏）。 */
+  const [mode, setMode] = useState<UiMode>(loadUiMode);
+  const [conversations, setConversations] = useState<AgentConversation[]>(loadAgentConversations);
+  const [activeChatId, setActiveChatId] = useState<string>(() => conversations[0]?.id ?? '');
+  const [agentBusy, setAgentBusy] = useState(false);
+
   /** 最新的会话快照：批量导入/合并是异步串行的，不能依赖闭包里可能过期的 records。 */
   const recordsRef = useRef<ConversationRecord[]>(records);
 
@@ -163,6 +191,10 @@ export default function App() {
     const timer = window.setTimeout(() => setToast(''), 3500);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  useEffect(() => {
+    saveAgentConversations(conversations);
+  }, [conversations]);
 
   useEffect(() => {
     void llmStatus().then(setLlmInfo).catch(() => undefined);
@@ -1051,6 +1083,161 @@ export default function App() {
   /** 全局计数：所有能生成清单的会话，工作台卡片与问答共用同一份结果。 */
   const goodsLists = useMemo(() => buildGoodsLists(records), [records]);
 
+  /**
+   * 智能体界面。
+   *
+   * 三条路径刻意不同：
+   * - 右侧功能按钮：注入一句提示词 + 立刻执行 + 当场给结论（不走模型，所以快）；
+   * - 输入框自由提问：走 handleAsk，该确定性的分支仍然确定性执行；
+   * - 回复里的「打开 X」：切回自己操作并停在该页，不自动跳走。
+   */
+  const agentRef = useRef({ list: conversations, active: activeChatId });
+  agentRef.current = { list: conversations, active: activeChatId };
+
+  /** 同步拿到（必要时新建）当前对话 id；同一 tick 内连续调用返回同一个。 */
+  const resolveChat = (): string => {
+    const { list, active } = agentRef.current;
+    if (list.length === 0) {
+      const conversation = createAgentConversation();
+      agentRef.current = { list: [conversation], active: conversation.id };
+      setConversations([conversation]);
+      setActiveChatId(conversation.id);
+      return conversation.id;
+    }
+    const id = list.some((item) => item.id === active) ? active : list[0].id;
+    if (id !== active) {
+      agentRef.current = { ...agentRef.current, active: id };
+      setActiveChatId(id);
+    }
+    return id;
+  };
+
+  const appendChat = (id: string, entries: AgentEntry[]) => {
+    setConversations((current) =>
+      current.map((conversation) => {
+        if (conversation.id !== id) return conversation;
+        const hadUser = conversation.messages.some((entry) => entry.role === 'user');
+        const firstPrompt = entries.find((entry) => entry.role === 'user')?.text ?? conversation.title;
+        return {
+          ...conversation,
+          at: Date.now(),
+          title: hadUser ? conversation.title : titleFromPrompt(firstPrompt),
+          messages: [...conversation.messages, ...entries]
+        };
+      })
+    );
+  };
+
+  const agentContext = (extra: Partial<AgentContext> = {}): AgentContext => ({
+    conversationCount: records.length,
+    recentTitles: [...records]
+      .slice(-5)
+      .reverse()
+      .map((record) => record.title),
+    openTasks: tasks
+      .filter((task) => task.status === 'open')
+      .map((task) => ({ title: task.title, dueAt: task.dueAt })),
+    goodsSessionCount: goodsLists.length,
+    goodsItemCount: goodsLists.reduce((sum, list) => sum + list.items.length, 0),
+    bridge: null,
+    batchCandidateCount: 0,
+    ...extra
+  });
+
+  const askAgent = async (text: string) => {
+    const id = resolveChat();
+    const conversation = agentRef.current.list.find((item) => item.id === id);
+    appendChat(id, [makeAgentEntry('user', text)]);
+    setAgentBusy(true);
+    try {
+      const answer = await handleAsk(text, buildAgentTurns(conversation));
+      appendChat(id, [
+        makeAgentEntry('assistant', answer.answer, { choices: answer.clarificationOptions })
+      ]);
+    } catch (error) {
+      appendChat(id, [
+        makeAgentEntry('assistant', `这次没跑通：${error instanceof Error ? error.message : String(error)}`)
+      ]);
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
+  const runAgentAction = async (action: AgentAction) => {
+    const id = resolveChat();
+    const extra: Partial<AgentContext> = {};
+
+    if (action.run === 'fetch') setFetchOpen(true);
+    if (action.run === 'goods') openGoodsPanel();
+    if (action.run === 'print' && goodsLists.length > 0) setGoodsPreview(goodsLists);
+    if (action.id === 'bridge') {
+      const status = await startBridge().catch(() => null);
+      extra.bridge = status
+        ? { loggedIn: status.loggedIn, remaining: status.quota?.remaining ?? 0 }
+        : null;
+    }
+    if (action.run === 'batch') {
+      let candidates = 0;
+      try {
+        const directories = await listExportDirectories();
+        candidates = directories.length;
+        if (candidates > 0) await openBatchImport(directories.map((item) => item.path));
+      } catch {
+        candidates = 0;
+      }
+      extra.batchCandidateCount = candidates;
+    }
+
+    const answer = buildInstantAnswer(action, agentContext(extra));
+    appendChat(id, [
+      makeAgentEntry('user', action.prompt),
+      makeAgentEntry('assistant', answer.text, { action: answer.action })
+    ]);
+  };
+
+  /** 回复里的「打开 X」与左侧「功能页面」共用：切回自己操作并停在该页。 */
+  const openTab = (next: TabKey) => {
+    setTab(next);
+    setMode('manual');
+    saveUiMode('manual');
+    setToast(`已切换到「自己操作」· ${TAB_LABELS[next]}`);
+  };
+
+  const switchMode = (next: UiMode) => {
+    setMode(next);
+    saveUiMode(next);
+    if (next === 'agent' && conversations.length === 0) {
+      const conversation = createAgentConversation();
+      agentRef.current = { list: [conversation], active: conversation.id };
+      setConversations([conversation]);
+      setActiveChatId(conversation.id);
+    }
+  };
+
+  const newAgentChat = () => {
+    const conversation = createAgentConversation();
+    const next = [conversation, ...agentRef.current.list];
+    agentRef.current = { list: next, active: conversation.id };
+    setConversations(next);
+    setActiveChatId(conversation.id);
+  };
+
+  const selectAgentChat = (id: string) => {
+    agentRef.current = { ...agentRef.current, active: id };
+    setActiveChatId(id);
+  };
+
+  const deleteAgentChat = (id: string) => {
+    const remaining = agentRef.current.list.filter((item) => item.id !== id);
+    const nextActive = agentRef.current.active === id ? remaining[0]?.id ?? '' : agentRef.current.active;
+    agentRef.current = { list: remaining, active: nextActive };
+    setConversations(remaining);
+    setActiveChatId(nextActive);
+  };
+
+  const activeConversation =
+    conversations.find((item) => item.id === activeChatId) ?? conversations[0];
+
   const stats = [
     { label: '会话总数', value: records.length, icon: MessagesSquare, accent: '#4F6BFF' },
     { label: '内容片段', value: totalSegments, icon: Layers3, accent: '#7C5CFF' },
@@ -1059,8 +1246,41 @@ export default function App() {
   ];
 
   return (
-    <AppShell tab={tab} onTabChange={setTab} cloudEnabled={cloudEnabled} syncLabel={syncLabel}>
+    <AppShell
+      tab={tab}
+      onTabChange={setTab}
+      cloudEnabled={cloudEnabled}
+      syncLabel={syncLabel}
+      mode={mode}
+      onModeChange={switchMode}
+      agentNav={
+        <AgentSidebar
+          conversations={conversations}
+          activeId={activeChatId}
+          onNew={newAgentChat}
+          onSelect={selectAgentChat}
+          onDelete={deleteAgentChat}
+          onOpenTab={openTab}
+        />
+      }
+    >
       <div className="mx-auto max-w-[1600px] p-5 lg:p-7">
+        {mode === 'agent' ? (
+          <AgentWorkspace
+            conversation={activeConversation}
+            busy={agentBusy}
+            llmRunning={llmInfo.running}
+            onStartLlm={() => {
+              void llmStart()
+                .then(setLlmInfo)
+                .catch(() => setToast('本地模型启动失败'));
+            }}
+            onAsk={(text) => void askAgent(text)}
+            onAction={(action) => void runAgentAction(action)}
+            onOpenTab={openTab}
+          />
+        ) : (
+          <>
         {tab === 'workbench' && (
           <div className="animate-fade-up space-y-5">
             <div>
@@ -1258,6 +1478,8 @@ export default function App() {
               onReimportLatest={handleReimportLatest}
             />
           </div>
+        )}
+          </>
         )}
       </div>
       <ConsentDialog

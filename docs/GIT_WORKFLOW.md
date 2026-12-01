@@ -51,9 +51,12 @@ git merge feature/xxx       # 确认没问题再合并
 ## 四、发布一次（手动替换 exe）
 
 ```bash
-# 1. 构建
-pnpm build:desktop
-cd apps/desktop/src-tauri && cargo build --release && cd ../../..
+# 1. 构建（必须用 tauri CLI，不要只用 cargo build）
+cd apps/desktop && npx tauri build --no-bundle && cd ../..
+# 为什么要用 CLI：前端 dist 是由 tauri CLI 在构建时嵌入 exe 的。直接 `cargo build --release`
+# 会把 exe 编出来，但**不嵌入前端资源**，界面一片空白，而且文件大小只差几百 KB，很难发现。
+# 判断方法：exe 里必须能搜到 "/assets/index-" 字样。
+node -e "const b=require('fs').readFileSync('apps/desktop/src-tauri/target/release/convo-summary-assistant.exe');console.log('前端已嵌入:',b.includes(Buffer.from('/assets/index-')))"
 
 # 2. 备份旧 exe，再替换
 TS=$(date +%Y%m%d_%H%M%S)

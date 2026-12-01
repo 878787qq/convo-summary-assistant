@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>界面拆分预览 · 自己操作 / 智能体</title>
+<style>
+  :root{
+    --primary:#4F6BFF; --violet:#7C5CFF; --teal:#2DD4BF;
+    --ink:#1F2937; --ink-2:#4B5563; --ink-3:#9CA3AF; --line:#E5E7EB;
+    --bg:#F6F7FB;
+    --glass:rgba(255,255,255,.75);
+    --shadow:0 16px 40px rgba(79,107,255,.10);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:radial-gradient(1200px 600px at 10% -10%,#E9EDFF 0%,#F6F7FB 45%,#F6F7FB 100%);
+    font-family:"PingFang SC","Microsoft YaHei","Helvetica Neue",Arial,sans-serif;
+    color:var(--ink); min-height:100vh; padding:18px 0 40px;
+  }
+  .banner{
+    max-width:1440px;margin:0 auto 12px;padding:0 22px;display:flex;align-items:center;gap:10px;
+    font-size:12px;color:var(--ink-3);
+  }
+  .banner b{color:var(--primary);font-weight:600}
+  .banner .tag{
+    display:inline-flex;align-items:center;gap:6px;border-radius:999px;background:#fff;
+    padding:4px 10px;box-shadow:0 4px 12px rgba(79,107,255,.08);color:var(--ink-2);font-weight:500;
+  }
+  .zoom{margin-left:auto;display:flex;gap:6px}
+  .zoom button{
+    border:1px solid rgba(79,107,255,.16);background:#fff;border-radius:999px;padding:4px 11px;font-size:11.5px;
+    color:var(--ink-2);cursor:pointer;font-family:inherit;font-weight:500;
+  }
+  .zoom button.on{background:var(--primary);border-color:var(--primary);color:#fff}
+  .stage.no-fit{overflow-x:auto}
+  .stage{max-width:1440px;margin:0 auto;padding:0 22px;position:relative;overflow:hidden}
+  .window{
+    position:absolute;top:0;left:22px;width:1440px;height:920px;background:var(--bg);border-radius:18px;overflow:hidden;
+    box-shadow:0 30px 80px rgba(31,41,55,.18),0 0 0 1px rgba(255,255,255,.7);
+    transform-origin:top left;
+  }
+
+  /* ---------- header ---------- */
+  .header{
+    position:absolute;inset:0 0 auto 0;height:64px;display:flex;align-items:center;gap:14px;padding:0 18px;
+    background:rgba(255,255,255,.82);backdrop-filter:blur(18px);border-bottom:1px solid rgba(255,255,255,.7);
+    z-index:20;
+  }
+  .brand{display:flex;align-items:center;gap:9px;font-size:14px;font-weight:600;letter-spacing:.01em}
+  .brand .dot{width:10px;height:10px;border-radius:999px;background:linear-gradient(90deg,var(--primary),var(--teal))}
+  .mode{
+    display:flex;align-items:center;gap:4px;padding:4px;border-radius:999px;
+    background:#EFF1F8;border:1px solid rgba(79,107,255,.10);margin-left:6px;
+  }
+  .mode button{
+    display:flex;align-items:center;gap:7px;border:0;background:transparent;cursor:pointer;
+    padding:7px 14px;border-radius:999px;font-size:13px;font-weight:600;color:var(--ink-2);
+    font-family:inherit;transition:.18s;
+  }
+  .mode button .ic{width:15px;height:15px}
+  .mode button.on{
+    background:#fff;color:var(--primary);box-shadow:0 4px 12px rgba(79,107,255,.18),0 0 0 1px rgba(79,107,255,.06);
+  }
+  .mode button:hover:not(.on){color:var(--ink)}
+  .spacer{flex:1}
+  .search{
+    display:flex;align-items:center;gap:8px;width:340px;height:38px;padding:0 12px;border-radius:12px;
+    background:rgba(246,247,251,.9);border:1px solid rgba(79,107,255,.10);color:var(--ink-3);font-size:13px;
+  }
+  .chip{
+    display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;border-radius:999px;
+    background:rgba(255,255,255,.75);border:1px solid rgba(255,255,255,.8);font-size:12px;font-weight:500;color:var(--ink-2);
+  }
+  .chip.green{color:#15803D}
+  .chip .dot-g{width:7px;height:7px;border-radius:999px;background:#16A34A}
+
+  /* ---------- sidebar ---------- */
+  .sidebar{
+    position:absolute;top:64px;left:0;bottom:0;width:246px;padding:16px 14px;
+    background:rgba(255,255,255,.88);backdrop-filter:blur(18px);border-right:1px solid rgba(255,255,255,.7);
+    display:flex;flex-direction:column;gap:6px;
+  }
+  .nav-item{
+    display:flex;align-items:center;gap:11px;padding:11px 13px;border-radius:12px;font-size:13.5px;font-weight:500;
+    color:var(--ink-2);cursor:pointer;transition:.16s;border:0;background:transparent;font-family:inherit;text-align:left;width:100%;
+  }
+  .nav-item .ic{width:17px;height:17px;flex:none}
+  .nav-item:hover{background:rgba(255,255,255,.85);color:var(--ink)}
+  .nav-item.on{
+    color:var(--primary);background:linear-gradient(90deg,rgba(79,107,255,.12),rgba(124,92,255,.06));
+    box-shadow:inset 3px 0 0 var(--primary);
+  }
+  .side-foot{
+    margin-top:auto;border-radius:16px;border:1px solid rgba(79,107,255,.10);background:rgba(255,255,255,.65);
+    padding:13px;font-size:12px;color:var(--ink-2);
+  }
+  .side-foot .t{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3);font-weight:700;margin-bottom:9px}
+  .side-foot .row{display:flex;align-items:center;gap:8px;margin-top:7px}
+  .side-foot .row .ic{width:14px;height:14px;color:var(--primary)}
+
+  /* ---------- manual workbench ---------- */
+  .main{position:absolute;top:64px;left:246px;right:0;bottom:0;overflow:auto}
+  .pad{padding:26px 26px 34px}
+  .eyebrow{font-size:11px;font-weight:700;letter-spacing:.2em;text-transform:uppercase;color:var(--primary)}
+  h1.title{margin:8px 0 0;font-size:24px;font-weight:600;letter-spacing:-.01em}
+  .sub{margin:8px 0 0;font-size:13.5px;color:var(--ink-2)}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:20px}
+  .card{background:var(--glass);border:1px solid rgba(255,255,255,.7);border-radius:18px;box-shadow:var(--shadow);backdrop-filter:blur(14px)}
+  .stat{display:flex;align-items:center;gap:13px;padding:15px}
+  .stat .ico{width:44px;height:44px;border-radius:15px;display:grid;place-items:center;flex:none}
+  .stat .ico .ic{width:19px;height:19px}
+  .stat .v{font-size:22px;font-weight:600;line-height:1.1}
+  .stat .l{font-size:11.5px;color:var(--ink-3);margin-top:3px}
+  .grid2{display:grid;grid-template-columns:1.32fr .92fr;gap:18px;margin-top:18px}
+  .col{display:flex;flex-direction:column;gap:14px}
+  .block{padding:18px}
+  .block h3{margin:0;font-size:14.5px;font-weight:600;display:flex;align-items:center;gap:8px}
+  .block p.hint{margin:6px 0 0;font-size:12.5px;color:var(--ink-3)}
+  .drop{
+    margin-top:14px;border:1.5px dashed rgba(79,107,255,.28);border-radius:14px;padding:26px;text-align:center;
+    background:rgba(79,107,255,.03);color:var(--ink-2);font-size:13px;
+  }
+  .drop .big{font-size:13.5px;font-weight:600;color:var(--ink);margin-bottom:6px}
+  .btns{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}
+  .btn{
+    display:inline-flex;align-items:center;gap:8px;border-radius:12px;padding:10px 16px;font-size:13px;font-weight:600;
+    border:0;cursor:pointer;font-family:inherit;
+  }
+  .btn.primary{background:linear-gradient(90deg,var(--primary),var(--violet));color:#fff;box-shadow:0 10px 24px rgba(79,107,255,.24)}
+  .btn.ghost{background:rgba(255,255,255,.7);color:var(--ink-2);border:1px solid rgba(79,107,255,.15)}
+  .queue-item{display:flex;align-items:center;gap:10px;margin-top:12px;font-size:12.5px;color:var(--ink-2)}
+  .queue-item .name{width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .bar{flex:1;height:6px;border-radius:999px;background:#EDF0F7;overflow:hidden}
+  .bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--primary),var(--teal))}
+  .queue-item .pct{width:34px;text-align:right;font-variant-numeric:tabular-nums;color:var(--ink-3)}
+  .linkcard{
+    display:flex;align-items:center;gap:12px;padding:14px;border-radius:16px;cursor:pointer;
+    background:var(--glass);border:1px solid rgba(255,255,255,.7);box-shadow:var(--shadow);transition:.16s;
+  }
+  .linkcard:hover{border-color:rgba(45,212,191,.5)}
+  .linkcard .ico{width:36px;height:36px;border-radius:12px;display:grid;place-items:center;flex:none}
+  .linkcard .n{font-size:13px;font-weight:600}
+  .linkcard .d{font-size:11.5px;color:var(--ink-3);margin-top:3px}
+  .steps{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}
+  .step{font-size:11.5px;padding:6px 11px;border-radius:999px;background:linear-gradient(90deg,rgba(79,107,255,.09),rgba(45,212,191,.09));color:var(--ink-2)}
+  .arrow{color:#D1D5DB;font-size:11px}
+
+  /* ---------- agent mode ---------- */
+  .agent-wrap{position:absolute;top:64px;left:246px;right:0;bottom:0;display:flex}
+  .chat-col{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
+  .chat-head{
+    display:flex;align-items:center;gap:10px;padding:14px 22px;border-bottom:1px solid rgba(229,231,235,.7);
+    font-size:12.5px;color:var(--ink-3);background:rgba(255,255,255,.4);
+  }
+  .chat-head b{color:var(--ink);font-size:13.5px;font-weight:600}
+  .msgs{flex:1;overflow:auto;padding:22px 22px 8px}
+  .thread{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
+  .msg{display:flex;gap:11px;align-items:flex-start}
+  .msg.me{flex-direction:row-reverse}
+  .av{width:30px;height:30px;border-radius:10px;display:grid;place-items:center;flex:none;color:#fff}
+  .av.bot{background:linear-gradient(135deg,var(--primary),var(--violet))}
+  .av.me{background:#DDE3F5;color:#5B6B8C}
+  .av .ic{width:15px;height:15px}
+  .bubble{
+    max-width:600px;border-radius:16px;padding:12px 15px;font-size:13.5px;line-height:1.72;
+    background:var(--glass);border:1px solid rgba(255,255,255,.75);box-shadow:0 8px 24px rgba(79,107,255,.07);
+  }
+  .msg.me .bubble{
+    background:linear-gradient(135deg,var(--primary),var(--violet));color:#fff;border:0;
+    box-shadow:0 10px 24px rgba(79,107,255,.22);
+  }
+  .bubble .lh{font-weight:600;margin-bottom:4px}
+  .bubble ul{margin:6px 0 0;padding-left:18px}
+  .bubble li{margin:3px 0}
+  .action{
+    display:flex;width:fit-content;align-items:center;gap:8px;margin-top:11px;padding:8px 13px;border-radius:10px;
+    background:#fff;border:1px solid rgba(79,107,255,.22);color:var(--primary);font-size:12.5px;font-weight:600;cursor:pointer;
+  }
+  .action:hover{background:rgba(79,107,255,.06)}
+  .dots{display:inline-flex;gap:4px;padding:4px 2px}
+  .dots i{width:6px;height:6px;border-radius:999px;background:#C7CDE0;animation:bl 1s infinite}
+  .dots i:nth-child(2){animation-delay:.15s}
+  .dots i:nth-child(3){animation-delay:.3s}
+  @keyframes bl{0%,100%{opacity:.35;transform:translateY(0)}50%{opacity:1;transform:translateY(-2px)}}
+
+  .composer{max-width:760px;margin:0 auto;padding:6px 0 18px}
+  .quick{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+  .quick button{
+    border:1px solid rgba(79,107,255,.14);background:rgba(255,255,255,.7);border-radius:999px;padding:6px 12px;
+    font-size:12px;color:var(--ink-2);cursor:pointer;font-family:inherit;
+  }
+  .quick button:hover{border-color:rgba(79,107,255,.4);color:var(--primary)}
+  .inputbox{
+    display:flex;align-items:flex-end;gap:10px;padding:12px 12px 12px 16px;border-radius:16px;background:#fff;
+    border:1px solid rgba(79,107,255,.14);box-shadow:0 14px 34px rgba(79,107,255,.12);
+  }
+  .inputbox .ph{flex:1;font-size:13.5px;color:var(--ink-3);padding:6px 0;line-height:1.5}
+  .send{
+    width:38px;height:38px;border-radius:12px;display:grid;place-items:center;color:#fff;border:0;cursor:pointer;
+    background:linear-gradient(135deg,var(--primary),var(--violet));box-shadow:0 8px 20px rgba(79,107,255,.28);flex:none;
+  }
+  .send .ic{width:17px;height:17px}
+  .foot-note{max-width:760px;margin:0 auto;font-size:11px;color:var(--ink-3);text-align:center;padding-bottom:6px}
+
+  /* right rail */
+  .rail{
+    width:272px;flex:none;border-left:1px solid rgba(229,231,235,.8);background:rgba(255,255,255,.55);
+    padding:16px 14px;overflow:auto;
+  }
+  .rail .head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:4px}
+  .rail .head b{font-size:13.5px;font-weight:600}
+  .rail .head span{font-size:11px;color:var(--ink-3)}
+  .rail .tip{font-size:11.5px;color:var(--ink-3);line-height:1.6;margin:0 0 12px}
+  .group{margin-top:12px}
+  .group .gt{font-size:10.5px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#B3BACB;margin:0 0 7px 4px}
+  .fbtn{
+    display:flex;align-items:center;gap:10px;width:100%;padding:10px 11px;border-radius:12px;border:1px solid transparent;
+    background:rgba(255,255,255,.62);cursor:pointer;font-family:inherit;font-size:13px;color:var(--ink);text-align:left;
+    transition:.16s;margin-bottom:6px;
+  }
+  .fbtn .ic{width:15px;height:15px;color:var(--primary);flex:none}
+  .fbtn .lbl{flex:1;min-width:0}
+  .fbtn .lbl small{display:block;font-size:10.5px;color:var(--ink-3);margin-top:2px;font-weight:400}
+  .fbtn:hover{background:#fff;border-color:rgba(79,107,255,.22);box-shadow:0 8px 20px rgba(79,107,255,.10);transform:translateY(-1px)}
+  .fbtn:active{transform:translateY(0)}
+  .rail .quota{
+    margin-top:14px;border-radius:14px;padding:11px 12px;background:rgba(22,163,74,.07);border:1px solid rgba(22,163,74,.18);
+    font-size:11.5px;color:#15803D;line-height:1.6;
+  }
+
+  .toast{
+    position:absolute;bottom:22px;left:50%;transform:translate(-50%,14px);opacity:0;pointer-events:none;
+    background:rgba(31,41,55,.94);color:#fff;font-size:12.5px;padding:10px 16px;border-radius:12px;transition:.22s;z-index:50;
+    max-width:70%;text-align:center;
+  }
+  .toast.on{opacity:1;transform:translate(-50%,0)}
+  .hidden{display:none !important}
+</style>
+</head>
+<body>
+
+<div class="banner">
+  <span class="tag">界面拆分预览 · 可点击</span>
+  <span>点<b>左上角切换按钮</b>看两种方式；在智能体界面点<b>右侧功能按钮</b>，看提示词怎么进对话框。</span>
+  <span class="zoom">
+    <button id="zoomFit" class="on" onclick="setZoom(true)">适应窗口</button>
+    <button id="zoomFull" onclick="setZoom(false)">实际大小</button>
+  </span>
+</div>
+
+<div class="stage">
+  <div class="window" id="win">
+
+    <!-- ================= header ================= -->
+    <div class="header">
+      <div class="brand"><span class="dot"></span>会话洞察</div>
+
+      <div class="mode" role="group" aria-label="操作方式">
+        <button id="btnManual" class="on" onclick="setMode('manual')">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11V5.5a1.5 1.5 0 0 1 3 0V11"/><path d="M12 10.5V4.8a1.5 1.5 0 0 1 3 0V11"/><path d="M15 11V6.8a1.5 1.5 0 0 1 3 0V14a7 7 0 0 1-7 7h-1a6 6 0 0 1-6-6v-3.2a1.5 1.5 0 0 1 3 0V13"/></svg>
+          自己操作
+        </button>
+        <button id="btnAgent" onclick="setMode('agent')">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 16.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>
+          智能体
+        </button>
+      </div>
+
+      <div class="spacer"></div>
+
+      <div class="search" id="searchBox">
+        <svg class="ic" style="width:15px;height:15px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg>
+        搜索会话、摘要和知识片段
+      </div>
+      <div class="chip hidden" id="modelChip">
+        <svg style="width:14px;height:14px" viewBox="0 0 24 24" fill="none" stroke="#7C5CFF" stroke-width="1.7"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg>
+        本地模型 · Qwen3-4B 就绪
+      </div>
+      <div class="chip green"><span class="dot-g"></span>本地模式</div>
+    </div>
+
+    <!-- ================= sidebar: manual ================= -->
+    <div class="sidebar" id="sideManual">
+      <button class="nav-item on">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/></svg>
+        工作台
+      </button>
+      <button class="nav-item">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        会话与摘要
+      </button>
+      <button class="nav-item">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.9-.9L3 21l1.9-5A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/></svg>
+        微信本机导出
+      </button>
+      <button class="nav-item">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        任务中心
+      </button>
+      <button class="nav-item">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3a4 4 0 0 1 4 4v1a4 4 0 0 1 0 8v1a4 4 0 0 1-8 0v-1a4 4 0 0 1 0-8V7a4 4 0 0 1 4-4z"/></svg>
+        知识库问答
+      </button>
+      <button class="nav-item">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        隐私与智能体
+      </button>
+
+      <div class="side-foot">
+        <div class="t">连接状态</div>
+        <div class="row"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/></svg>桌面枢纽在线</div>
+        <div class="row"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>移动采集端已同步</div>
+        <div class="row"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18"/></svg>Web 轻量端可用</div>
+      </div>
+    </div>
+
+    <!-- ================= sidebar: agent ================= -->
+    <div class="sidebar hidden" id="sideAgent">
+      <button class="btn primary" style="width:100%;justify-content:center;margin-bottom:8px">
+        <svg style="width:15px;height:15px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+        新建对话
+      </button>
+      <p style="font-size:10.5px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#B3BACB;margin:12px 0 6px 6px">最近对话</p>
+      <button class="nav-item on">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        今天的待办与提醒
+      </button>
+      <button class="nav-item">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        货品清单与打印
+      </button>
+      <button class="nav-item">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        老王说过哪些交货时间
+      </button>
+      <button class="nav-item">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        导入 11 月聊天记录
+      </button>
+
+      <div class="side-foot">
+        <div class="t">本机数据</div>
+        <div class="row"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>12 个会话 · 1284 片段</div>
+        <div class="row" style="color:#15803D"><svg class="ic" style="color:#16A34A" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.9-.9L3 21l1.9-5A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/></svg>微信通道 已连接</div>
+      </div>
+    </div>
+
+    <!-- ================= main: manual ================= -->
+    <div class="main" id="mainManual">
+      <div class="pad">
+        <p class="eyebrow">Local-first workspace</p>
+        <h1 class="title">把聊天与通话，变成可检索的知识</h1>
+        <p class="sub">手机只负责采集与查看，转写、摘要和问答都在你的桌面枢纽完成。</p>
+
+        <div class="stats">
+          <div class="card stat">
+            <span class="ico" style="background:rgba(79,107,255,.10);color:#4F6BFF"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>
+            <div><div class="v">12</div><div class="l">会话总数</div></div>
+          </div>
+          <div class="card stat">
+            <span class="ico" style="background:rgba(124,92,255,.10);color:#7C5CFF"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/></svg></span>
+            <div><div class="v">1,284</div><div class="l">内容片段</div></div>
+          </div>
+          <div class="card stat">
+            <span class="ico" style="background:rgba(45,212,191,.12);color:#0F766E"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
+            <div><div class="v">3</div><div class="l">未完成任务</div></div>
+          </div>
+          <div class="card stat">
+            <span class="ico" style="background:rgba(22,163,74,.10);color:#16A34A"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>
+            <div><div class="v">100%</div><div class="l">本地处理率</div></div>
+          </div>
+        </div>
+
+        <div class="grid2">
+          <div class="col">
+            <div class="card block">
+              <h3><svg style="width:16px;height:16px;color:#4F6BFF" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 21h16"/></svg>导入聊天记录</h3>
+              <p class="hint">支持微信导出的 TXT / JSON、通话录音转写文件；导入后自动摘要、切片、建索引。</p>
+              <div class="drop">
+                <div class="big">把文件拖到这里</div>
+                或点下方按钮，从本机选择 TXT / JSON / 音频
+              </div>
+              <div class="btns">
+                <button class="btn primary">选择文件导入</button>
+                <button class="btn ghost">导入整个目录</button>
+              </div>
+            </div>
+          </div>
+          <div class="col">
+            <div class="card block">
+              <h3><svg style="width:16px;height:16px;color:#7C5CFF" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/></svg>处理队列</h3>
+              <div class="queue-item"><span class="name">11月群聊.txt</span><span class="bar"><i style="width:100%"></i></span><span class="pct">100%</span></div>
+              <div class="queue-item"><span class="name">老王-通话.m4a</span><span class="bar"><i style="width:62%"></i></span><span class="pct">62%</span></div>
+              <div class="queue-item"><span class="name">供货记录.json</span><span class="bar"><i style="width:24%"></i></span><span class="pct">24%</span></div>
+            </div>
+            <div class="linkcard">
+              <span class="ico" style="background:rgba(45,212,191,.12);color:#0F766E"><svg style="width:17px;height:17px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M16 5h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/></svg></span>
+              <div><div class="n">货品清单 · 4 条会话可生成</div><div class="d">合计 27 项货品 · 可合并打印，导出 Word / PDF / 图片</div></div>
+            </div>
+            <div class="card block">
+              <h3 style="color:#1F2937"><svg style="width:16px;height:16px;color:#7C5CFF" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>智能体工作流</h3>
+              <div class="steps">
+                <span class="step">1. 采集导入</span><span class="arrow">→</span>
+                <span class="step">2. 本地转写</span><span class="arrow">→</span>
+                <span class="step">3. 结构化摘要</span><span class="arrow">→</span>
+                <span class="step">4. 切片索引</span><span class="arrow">→</span>
+                <span class="step">5. 带引用问答</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= main: agent ================= -->
+    <div class="agent-wrap hidden" id="mainAgent">
+      <div class="chat-col">
+        <div class="chat-head">
+          <b>智能体</b>
+          <span>· 会真的读本机数据，回答带原文出处</span>
+        </div>
+
+        <div class="msgs" id="msgs">
+          <div class="thread" id="thread">
+            <div class="msg">
+              <span class="av bot"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg></span>
+              <div class="bubble">
+                你好，我用聊天的方式帮你把事做完。可以直接说：
+                <ul>
+                  <li>「把这几天的聊天整理成货品清单」</li>
+                  <li>「老王说过哪些交货时间」</li>
+                  <li>「明天要交水费，记一条待办」</li>
+                </ul>
+                也可以点右侧的按钮，我会把对应指令写进对话框。
+              </div>
+            </div>
+
+            <div class="msg me">
+              <span class="av me"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span>
+              <div class="bubble">看看今天有哪些待办没做完</div>
+            </div>
+
+            <div class="msg">
+              <span class="av bot"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg></span>
+              <div class="bubble">
+                <div class="lh">今天还有 3 条没做完：</div>
+                <ul>
+                  <li>交水费（今天）</li>
+                  <li>把 11 月货品清单发老王（今天）</li>
+                  <li>确认周五装车时间（明天）</li>
+                </ul>
+                <div style="margin-top:8px;color:#9CA3AF;font-size:12px">来源：任务中心 3 条未完成项</div>
+                <button class="action" onclick="toast('预览里不跳转；实际会打开任务中心')">
+                  <svg style="width:14px;height:14px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                  打开任务中心
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="composer" style="padding-left:22px;padding-right:22px">
+          <div class="quick">
+            <button onclick="inject('帮我整理货品清单并生成可打印文件')">货品清单</button>
+            <button onclick="inject('抓取本机微信的聊天记录')">抓取微信</button>
+            <button onclick="inject('把最近的会话做个结构化摘要')">会话摘要</button>
+            <button onclick="inject('我的微信通道还能发几条？')">微信通道</button>
+          </div>
+          <div class="inputbox">
+            <div class="ph">直接说要做的事，比如「把 11 月群聊里的货品整理成清单」</div>
+            <button class="send" onclick="toast('预览版：真的发送会走本地模型问答')">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></svg>
+            </button>
+          </div>
+          <div class="foot-note">数据全部留在本机 · 问答与摘要由本地模型完成</div>
+        </div>
+      </div>
+
+      <aside class="rail">
+        <div class="head"><b>功能</b><span>点一下就写进对话框</span></div>
+        <p class="tip">这些仍然是软件自己的功能，只是通过对话触发，省掉找入口的时间。</p>
+
+        <div class="group">
+          <p class="gt">导入</p>
+          <button class="fbtn" onclick="rail(this,'导入聊天记录','帮我导入一份聊天记录文件，先看看能识别出哪些会话。','已打开文件选择器（预览不弹窗）。导入后我会告诉你识别到几个会话、多少条消息。')">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 21h16"/></svg>
+            <span class="lbl">导入聊天记录<small>单个 TXT / JSON / 音频</small></span>
+          </button>
+          <button class="fbtn" onclick="rail(this,'批量导入目录','把这个文件夹里的聊天记录全部导入，并按会话合并去重。','已进入批量导入：会先列出待导入项，勾选后逐项处理，进度显示在会话里。')">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg>
+            <span class="lbl">批量导入目录<small>整目录、自动合并</small></span>
+          </button>
+          <button class="fbtn" onclick="rail(this,'抓取微信记录','抓取本机微信的聊天记录，按群聊和好友分组给我选。','已打开抓取窗口：先在电脑上勾选会话与时间范围，确认后我再导入。')">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.9-.9L3 21l1.9-5A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/></svg>
+            <span class="lbl">抓取微信记录<small>本机微信，需确认</small></span>
+          </button>
+        </div>
+
+        <div class="group">
+          <p class="gt">整理</p>
+          <button class="fbtn" onclick="rail(this,'会话与摘要','把最近导入的会话做个结构化摘要，列出待办和关键结论。','摘要已生成，带原文片段可核对。要我按人再拆一份吗？')">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg>
+            <span class="lbl">会话与摘要<small>结构化摘要、待办</small></span>
+          </button>
+          <button class="fbtn" onclick="rail(this,'货品清单','帮我整理货品清单，合并后生成可打印文件。','已经整理出 27 项货品、4 条会话。要我生成 Word 还是先看预览？')">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M16 5h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/></svg>
+            <span class="lbl">货品清单<small>合并、预览、编辑</small></span>
+          </button>
+          <button class="fbtn" onclick="rail(this,'生成打印文件','把当前货品清单导出成 Word，顺便发到我的微信。','准备导出：单面排版、自动分栏。导出后我会把文件推到你的微信。')">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 9V3h12v6"/><rect x="4" y="9" width="16" height="7" rx="2"/><path d="M8 16h8v5H8z"/></svg>
+            <span class="lbl">生成打印文件<small>Word / PDF / 图片</small></span>
+          </button>
+        </div>
+
+        <div class="group">
+          <p class="gt">查询</p>
+          <button class="fbtn" onclick="rail(this,'今日待办','看看今天有哪些待办没做完。','今天还有 3 条未完成，要我逐条念出来还是直接整理成一段话？')">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/></svg>
+            <span class="lbl">今日待办<small>未完成项、截止日</small></span>
+          </button>
+          <button class="fbtn" onclick="rail(this,'按人查发言','老王最近说过哪些关于交货时间的话？','找到 6 条，来自「供货群」与「老王」私聊，最早 11 月 3 日，最晚昨天。要我按时间排吗？')">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg>
+            <span class="lbl">按人查发言<small>谁在什么时候说过</small></span>
+          </button>
+        </div>
+
+        <div class="group">
+          <p class="gt">设置</p>
+          <button class="fbtn" onclick="rail(this,'微信通道','我的微信通道连着吗？这个窗口还能发几条？','已连接 · eacb9dcbc55e@im.bot，本窗口还剩 9 条。要发一条测试消息吗？')">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.9-.9L3 21l1.9-5A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/></svg>
+            <span class="lbl">微信通道<small>连接状态、剩余额度</small></span>
+          </button>
+          <button class="fbtn" onclick="rail(this,'隐私与备份','现在数据都留在本机吗？帮我做一份备份。','全部在本机，没有上传。备份包只含会话、摘要与待办，不含密钥。')">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            <span class="lbl">隐私与备份<small>本地存储、导出备份</small></span>
+          </button>
+        </div>
+
+        <div class="quota">
+          <b>提示</b>：按钮只是把话说给你听，真正动作用软件完成，要确认的仍会弹窗。
+        </div>
+      </aside>
+    </div>
+
+    <div class="toast" id="toast"></div>
+  </div>
+</div>
+
+<script>
+  /* ===== 缩放：把 1440×920 的窗口按可用宽度等比缩小，像看真机截图 ===== */
+  let fitMode = true;
+  function setZoom(useFit){
+    fitMode = useFit;
+    document.getElementById('zoomFit').classList.toggle('on', useFit);
+    document.getElementById('zoomFull').classList.toggle('on', !useFit);
+    document.querySelector('.stage').classList.toggle('no-fit', !useFit);
+    fit();
+  }
+  function fit(){
+    const stage = document.querySelector('.stage');
+    const win = document.getElementById('win');
+    const avail = stage.clientWidth - 44;
+    const scale = fitMode ? Math.min(1, avail / 1440) : 1;
+    win.style.transform = 'scale(' + scale + ')';
+    win.style.left = Math.max(22, (stage.clientWidth - 1440 * scale) / 2) + 'px';
+    stage.style.height = (920 * scale + 6) + 'px';
+  }
+  window.addEventListener('resize', fit);
+  fit();
+
+  /* ===== 两种操作方式切换 ===== */
+  function setMode(mode){
+    const manual = mode === 'manual';
+    document.getElementById('btnManual').classList.toggle('on', manual);
+    document.getElementById('btnAgent').classList.toggle('on', !manual);
+    document.getElementById('sideManual').classList.toggle('hidden', !manual);
+    document.getElementById('sideAgent').classList.toggle('hidden', manual);
+    document.getElementById('mainManual').classList.toggle('hidden', !manual);
+    document.getElementById('mainAgent').classList.toggle('hidden', manual);
+    document.getElementById('searchBox').classList.toggle('hidden', !manual);
+    document.getElementById('modelChip').classList.toggle('hidden', manual);
+    fit();
+  }
+
+  const icUser = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>';
+  const icBot = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>';
+  const thread = document.getElementById('thread');
+  const msgs = document.getElementById('msgs');
+
+  let pending = false;
+
+  /* ===== 右侧按钮：把“提示词”写进对话框，再像真的一样给出回应 ===== */
+  function rail(btn, label, prompt, reply){
+    if (pending) return;
+    pending = true;
+    appendUser(prompt);
+    const tip = document.createElement('div');
+    tip.className = 'msg';
+    tip.innerHTML = '<span class="av bot">' + icBot + '</span><div class="bubble"><span class="dots"><i></i><i></i><i></i></span></div>';
+    thread.appendChild(tip);
+    scrollDown();
+    setTimeout(function(){
+      tip.remove();
+      appendBot(reply, label);
+      pending = false;
+    }, 760);
+  }
+
+  function inject(prompt){
+    appendUser(prompt);
+    setTimeout(function(){
+      appendBot('这是预览版，真实软件会走本地模型 + 索引检索，回答会附原文片段。', '快捷输入');
+    }, 620);
+  }
+
+  function appendUser(text){
+    const el = document.createElement('div');
+    el.className = 'msg me';
+    el.innerHTML = '<span class="av me">' + icUser + '</span><div class="bubble">' + escapeHtml(text) + '</div>';
+    thread.appendChild(el);
+    scrollDown();
+  }
+
+  function appendBot(text, actionLabel){
+    const el = document.createElement('div');
+    el.className = 'msg';
+    el.innerHTML = '<span class="av bot">' + icBot + '</span><div class="bubble">' + escapeHtml(text) +
+      (actionLabel ? '<button class="action" onclick="toast(\'预览里不跳转；实际会打开「' + actionLabel + '」\')">' +
+      '<svg style="width:14px;height:14px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg>' +
+      '打开' + actionLabel + '</button>' : '') + '</div>';
+    thread.appendChild(el);
+    scrollDown();
+  }
+
+  function scrollDown(){
+    msgs.scrollTop = msgs.scrollHeight;
+  }
+
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"]/g, function(c){
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];
+    });
+  }
+
+  let toastTimer;
+  function toast(text){
+    const el = document.getElementById('toast');
+    el.textContent = text;
+    el.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function(){ el.classList.remove('on'); }, 2200);
+  }
+
+  /* ===== 支持用 #agent 直接打开智能体界面（方便截图 / 分享链接） ===== */
+  if (location.hash.indexOf('agent') >= 0) {
+    setMode('agent');
+    if (location.hash.indexOf('demo') >= 0) {
+      const btns = document.querySelectorAll('.fbtn');
+      if (btns[3]) rail(btns[3], '货品清单', '帮我整理货品清单，合并后生成可打印文件。', '已经整理出 27 项货品、4 条会话。要我生成 Word 还是先看预览？');
+    }
+  }
+</script>
+</body>
+</html>

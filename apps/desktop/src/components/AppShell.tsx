@@ -16,10 +16,13 @@ import {
   X
 } from 'lucide-react';
 import { cn } from '@convo/ui';
+import UiModeSwitch from './UiModeSwitch';
+import type { UiMode } from '../services/uiMode';
 
 export type TabKey = 'workbench' | 'conversations' | 'wechat' | 'tasks' | 'knowledge' | 'settings';
 
-const navItems: Array<{ key: TabKey; label: string; icon: typeof LayoutDashboard }> = [
+/** 页签清单：智能体模式的「功能页面」也复用它，避免两处各写一份。 */
+export const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: typeof LayoutDashboard }> = [
   { key: 'workbench', label: '工作台', icon: LayoutDashboard },
   { key: 'conversations', label: '会话与摘要', icon: MessagesSquare },
   { key: 'wechat', label: '微信本机导出', icon: MessageSquareMore },
@@ -33,11 +36,26 @@ interface AppShellProps {
   onTabChange: (tab: TabKey) => void;
   cloudEnabled: boolean;
   syncLabel: string;
+  /** 当前操作方式：自己操作 / 智能体。 */
+  mode: UiMode;
+  onModeChange: (mode: UiMode) => void;
+  /** 智能体模式下的左侧栏内容（对话列表 + 折叠的功能页面）。 */
+  agentNav?: ReactNode;
   children: ReactNode;
 }
 
-export default function AppShell({ tab, onTabChange, cloudEnabled, syncLabel, children }: AppShellProps) {
+export default function AppShell({
+  tab,
+  onTabChange,
+  cloudEnabled,
+  syncLabel,
+  mode,
+  onModeChange,
+  agentNav,
+  children
+}: AppShellProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const agent = mode === 'agent';
 
   const selectTab = (next: TabKey) => {
     onTabChange(next);
@@ -55,9 +73,13 @@ export default function AppShell({ tab, onTabChange, cloudEnabled, syncLabel, ch
         >
           <Menu size={20} />
         </button>
+        {/* 窄窗口时侧栏收起，开关留在顶栏；宽屏时它跟着侧栏走（见下方左侧栏头部）。 */}
+        <div className="lg:hidden">
+          <UiModeSwitch mode={mode} onChange={onModeChange} />
+        </div>
         <div className="hidden items-center gap-2 text-sm font-semibold text-[#1F2937] lg:flex">
           <span className="h-2.5 w-2.5 rounded-full bg-gradient-to-r from-[#4F6BFF] to-[#2DD4BF]" />
-          会话洞察 · 工作台
+          会话洞察 · {agent ? '智能体' : '工作台'}
         </div>
         <label className="relative ml-auto flex w-full max-w-md items-center">
           <Search size={16} className="absolute left-3 text-[#9CA3AF]" />
@@ -96,49 +118,58 @@ export default function AppShell({ tab, onTabChange, cloudEnabled, syncLabel, ch
             <p className="text-base font-semibold text-[#1F2937]">会话洞察</p>
             <p className="text-xs text-[#9CA3AF]">本地智能总结助手</p>
           </div>
-          <button
-            type="button"
-            onClick={() => setDrawerOpen(false)}
-            className="ml-auto cursor-pointer rounded-lg p-1.5 text-[#9CA3AF] hover:bg-[#4F6BFF]/5 lg:hidden"
-            aria-label="关闭导航"
-          >
-            <X size={18} />
-          </button>
-        </div>
-        <nav className="mt-8 flex flex-col gap-1.5">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => selectTab(item.key)}
-                className={cn(
-                  'flex cursor-pointer items-center gap-3 rounded-xl px-3.5 py-3 text-left text-sm font-medium transition-all',
-                  active
-                    ? 'bg-gradient-to-r from-[#4F6BFF]/12 to-[#7C5CFF]/8 text-[#4F6BFF] shadow-[inset_3px_0_0_#4F6BFF]'
-                    : 'text-[#4B5563] hover:bg-white/70 hover:text-[#1F2937]'
-                )}
-              >
-                <Icon size={18} />
-                {item.label}
-              </button>
-            );
-          })}
-        </nav>
-        <div className="mt-auto space-y-3 rounded-2xl border border-[#4F6BFF]/10 bg-white/60 p-4">
-          <p className="text-xs font-semibold uppercase tracking-wider text-[#9CA3AF]">连接状态</p>
-          <div className="flex items-center gap-2 text-sm text-[#4B5563]">
-            <Laptop size={16} className="text-[#4F6BFF]" /> 桌面枢纽在线
-          </div>
-          <div className="flex items-center gap-2 text-sm text-[#4B5563]">
-            <Smartphone size={16} className="text-[#7C5CFF]" /> 移动采集端 {syncLabel}
-          </div>
-          <div className="flex items-center gap-2 text-sm text-[#4B5563]">
-            <Globe2 size={16} className="text-[#2DD4BF]" /> Web 轻量端可用
+          <div className="ml-auto flex items-center gap-1">
+            <UiModeSwitch mode={mode} onChange={onModeChange} />
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              className="cursor-pointer rounded-lg p-1.5 text-[#9CA3AF] hover:bg-[#4F6BFF]/5 lg:hidden"
+              aria-label="关闭导航"
+            >
+              <X size={18} />
+            </button>
           </div>
         </div>
+        {agent && agentNav ? (
+          agentNav
+        ) : (
+          <>
+            <nav className="mt-8 flex flex-col gap-1.5">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => selectTab(item.key)}
+                    className={cn(
+                      'flex cursor-pointer items-center gap-3 rounded-xl px-3.5 py-3 text-left text-sm font-medium transition-all',
+                      active
+                        ? 'bg-gradient-to-r from-[#4F6BFF]/12 to-[#7C5CFF]/8 text-[#4F6BFF] shadow-[inset_3px_0_0_#4F6BFF]'
+                        : 'text-[#4B5563] hover:bg-white/70 hover:text-[#1F2937]'
+                    )}
+                  >
+                    <Icon size={18} />
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
+            <div className="mt-auto space-y-3 rounded-2xl border border-[#4F6BFF]/10 bg-white/60 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#9CA3AF]">连接状态</p>
+              <div className="flex items-center gap-2 text-sm text-[#4B5563]">
+                <Laptop size={16} className="text-[#4F6BFF]" /> 桌面枢纽在线
+              </div>
+              <div className="flex items-center gap-2 text-sm text-[#4B5563]">
+                <Smartphone size={16} className="text-[#7C5CFF]" /> 移动采集端 {syncLabel}
+              </div>
+              <div className="flex items-center gap-2 text-sm text-[#4B5563]">
+                <Globe2 size={16} className="text-[#2DD4BF]" /> Web 轻量端可用
+              </div>
+            </div>
+          </>
+        )}
       </aside>
 
       <main className="min-h-screen pt-16 lg:pl-64">{children}</main>
