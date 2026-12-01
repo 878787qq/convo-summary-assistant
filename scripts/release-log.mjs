@@ -15,14 +15,18 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-const args = process.argv.slice(2);
+const args = process.argv.slice(2).filter((arg) => arg !== '--');
+const displayPath = (value) =>
+  process.platform === 'win32' && /^[A-Za-z]:[\\/]/.test(value)
+    ? path.win32.normalize(value)
+    : value;
 const valueOf = (name, fallback = '') => {
   const index = args.indexOf(`--${name}`);
   return index >= 0 && args[index + 1] ? args[index + 1] : fallback;
 };
 
 const exe = path.resolve(valueOf('exe', 'F:\\Convo Insight\\convo-summary-assistant.exe'));
-const backup = valueOf('backup', '');
+const backup = displayPath(valueOf('backup', ''));
 const note = valueOf('note', '');
 
 if (!existsSync(exe)) {
