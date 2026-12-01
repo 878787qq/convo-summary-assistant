@@ -6,6 +6,8 @@ const STORAGE_KEY = 'convo-goods-print-preferences-v1';
 
 interface GoodsPrintPreferences {
   outputDir?: string;
+  /** 生成后是否顺手推送到自己的微信；只存开关，不存任何账号信息。 */
+  pushToWechat?: boolean;
 }
 
 function read(): GoodsPrintPreferences {
@@ -45,4 +47,13 @@ export function clearGoodsOutputDir(): void {
   const preferences = read();
   delete preferences.outputDir;
   write(preferences);
+}
+
+/** 生成后是否推送到微信；默认关闭，避免用户没扫码时每次导出都弹一次失败。 */
+export function loadGoodsPushToWechat(): boolean {
+  return read().pushToWechat === true;
+}
+
+export function saveGoodsPushToWechat(value: boolean): void {
+  write({ ...read(), pushToWechat: value });
 }

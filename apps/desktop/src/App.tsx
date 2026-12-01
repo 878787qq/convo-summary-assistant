@@ -28,6 +28,15 @@ import SourceImportPanel from './components/SourceImportPanel';
 import SummaryViewer from './components/SummaryViewer';
 import TaskCenter from './components/TaskCenter';
 import AboutPanel from './components/AboutPanel';
+import WechatBridgePanel from './components/WechatBridgePanel';
+import { onBridgeEvent, sendBridgeText, startBridge } from './services/wechatBridge';
+import {
+  REMOTE_HELP,
+  formatConversationReply,
+  formatStatusReply,
+  formatTaskReply,
+  parseRemoteCommand
+} from './services/wechatRemote';
 import WeChatExportPanel from './components/WeChatExportPanel';
 import WeChatFetchDialog, { type FetchImportSummary } from './components/WeChatFetchDialog';
 import { askWithLocalModel, formatCreateTaskAnswer, parseCreateTaskCommand, processRecord } from './services/hubService';
@@ -717,6 +726,98 @@ export default function App() {
     setGoodsOpen(true);
   };
 
+  /**
+   * 微信遥控。
+   *
+   * 只接受只读查询，以及「本来就还需要在本机点一下确认」的动作；删除/清空一律拒绝
+   * （判定见 `parseRemoteCommand`）。回复也受「一个窗口 10 条」的限制，所以每个答案
+   * 都收敛成一条短消息，不做多段寒暄。
+   *
+   * 会话和待办用 ref 取最新值：订阅只建立一次，否则数据一变就重新订阅，
+   * 同一条入站消息可能被多个监听器重复执行。
+   */
+  const remoteSnapshot = useRef({ records, tasks });
+  remoteSnapshot.current = { records, tasks };
+
+  useEffect(() => {
+    if (!isDesktopRuntime()) return;
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+
+    const reply = async (text: string) => {
+      try {
+        await sendBridgeText(text);
+      } catch (cause) {
+        // 回复失败只丢这一条答案：最常见的原因是窗口 10 条用完了，用户回一句就能继续。
+        console.warn('[wechat-remote] 回复失败', cause);
+      }
+    };
+
+    const run = async (text: string) => {
+      const command = parseRemoteCommand(text);
+      const snapshot = remoteSnapshot.current;
+      switch (command.kind) {
+        case 'status': {
+          const status = await startBridge().catch(() => null);
+          await reply(
+            formatStatusReply({
+              conversationCount: snapshot.records.length,
+              loggedIn: status?.loggedIn ?? true,
+              remaining: status?.quota?.remaining ?? 0,
+              lastInboundAt: status?.lastInboundAt ?? 0
+            })
+          );
+          return;
+        }
+        case 'conversations':
+          await reply(
+            formatConversationReply(
+              snapshot.records.map((record) => record.title),
+              snapshot.records.length
+            )
+          );
+          return;
+        case 'tasks':
+          await reply(
+            formatTaskReply(
+              snapshot.tasks.filter((task) => task.status === 'open').map((task) => task.title)
+            )
+          );
+          return;
+        case 'fetch':
+          setFetchOpen(true);
+          await reply('已在电脑上打开「抓取微信聊天记录」窗口，请在电脑上勾选会话并确认抓取。');
+          return;
+        case 'goods':
+          openGoodsPanel();
+          await reply('已在电脑上打开货品清单面板。勾选「发到我的微信」后生成，文件会直接推给你。');
+          return;
+        case 'refused':
+          await reply(command.reason);
+          return;
+        case 'help':
+        default:
+          await reply(REMOTE_HELP);
+      }
+    };
+
+    void onBridgeEvent((event) => {
+      if (event.event !== 'inbound') return;
+      const inbound = event.data as { text?: string } | undefined;
+      const text = (inbound?.text ?? '').trim();
+      if (text === '') return;
+      void run(text);
+    }).then((off) => {
+      if (disposed) off();
+      else unlisten = off;
+    });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   const handleAsk = async (
     question: string,
     history?: Array<{ role: 'user' | 'assistant'; content: string }>
@@ -1137,6 +1238,7 @@ export default function App() {
               <p className="mt-2 text-sm text-[#4B5563]">数据入口、处理位置、云端授权与脱敏规则集中管理</p>
             </div>
             <AboutPanel />
+            <WechatBridgePanel />
             <DataBackupPanel
               records={records}
               summaries={summaries}

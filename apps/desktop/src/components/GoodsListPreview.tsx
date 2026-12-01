@@ -70,8 +70,11 @@ import {
 import {
   clearGoodsOutputDir,
   loadGoodsOutputDir,
-  saveGoodsOutputDir
+  loadGoodsPushToWechat,
+  saveGoodsOutputDir,
+  saveGoodsPushToWechat
 } from '../services/goodsPrintPreferences';
+import { sendBridgeFile } from '../services/wechatBridge';
 
 interface GoodsListPreviewProps {
   open: boolean;
@@ -208,6 +211,8 @@ export default function GoodsListPreview({ open, lists, onClose }: GoodsListPrev
   const [error, setError] = useState('');
   const [result, setResult] = useState<GoodsExportResult | null>(null);
   const [outputDir, setOutputDir] = useState(() => loadGoodsOutputDir());
+  const [pushToWechat, setPushToWechat] = useState(() => loadGoodsPushToWechat());
+  const [pushNotice, setPushNotice] = useState('');
   const [fileName, setFileName] = useState(() => buildFileName(lists.length, 'docx'));
   const [selection, setSelection] = useState<DocSelection[]>([]);
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
@@ -643,6 +648,29 @@ export default function GoodsListPreview({ open, lists, onClose }: GoodsListPrev
       setOutputDir(response.directory);
       setFileName(response.fileName);
       setConfirming(false);
+
+      // 推送失败不能盖掉「文件已经生成成功」这件事：文件在本机，推送只是附加动作，
+      // 所以这里单独记一条提示，不写进 error。
+      if (pushToWechat) {
+        setPushNotice('正在推送到微信…');
+        try {
+          const sent = await sendBridgeFile(
+            response.path,
+            `货品清单 ${response.fileName}（${current.cards.length} 份 / ${totalItems} 项）`
+          );
+          setPushNotice(
+            sent.quota?.warn
+              ? '已推送到微信。这个窗口快到 10 条上限了，在微信里随便回一句就能继续发。'
+              : `已推送到微信（本次窗口还剩 ${sent.quota?.remaining ?? '未知'} 条）`
+          );
+        } catch (cause) {
+          setPushNotice(
+            `微信推送失败（文件已正常生成）：${cause instanceof Error ? cause.message : String(cause)}`
+          );
+        }
+      } else {
+        setPushNotice('');
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -1130,6 +1158,21 @@ export default function GoodsListPreview({ open, lists, onClose }: GoodsListPrev
                     />
                   </label>
                 </div>
+                <label className="mt-2 flex items-center gap-2 text-[11px] text-[#6B7280]">
+                  <input
+                    type="checkbox"
+                    checked={pushToWechat}
+                    onChange={(event) => {
+                      setPushToWechat(event.target.checked);
+                      saveGoodsPushToWechat(event.target.checked);
+                    }}
+                    className="h-3.5 w-3.5 accent-[#4F6BFF]"
+                  />
+                  <span>生成后顺便发到我的微信（需先在「隐私与智能体 → 微信通道」扫码）</span>
+                </label>
+                {pushNotice && (
+                  <p className="mt-1 text-[11px] text-[#4B5563]">{pushNotice}</p>
+                )}
               </>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#4F6BFF]/6 px-3 py-2.5">

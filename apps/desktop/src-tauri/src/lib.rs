@@ -8,6 +8,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(commands::wechat_export::WeChatExportState::default())
+        .manage(commands::wechat_bridge::WechatBridgeState::default())
         .invoke_handler(tauri::generate_handler![
             commands::file::read_text_file,
             commands::file::read_export_bundle,
@@ -37,7 +38,12 @@ pub fn run() {
             commands::wechat_export::wechat_export_accounts,
             commands::wechat_export::wechat_export_list_chats,
             commands::wechat_export::wechat_export_run,
-            commands::wechat_export::wechat_export_cancel
+            commands::wechat_export::wechat_export_cancel,
+            commands::wechat_bridge::wechat_bridge_state,
+            commands::wechat_bridge::wechat_bridge_start,
+            commands::wechat_bridge::wechat_bridge_call,
+            commands::wechat_bridge::wechat_bridge_stop,
+            commands::wechat_bridge::wechat_bridge_qr
         ])
         .setup(|app| {
             if let Ok(data_dir) = app.path().app_data_dir() {
@@ -62,9 +68,11 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("启动桌面枢纽失败");
-    app.run(|_app, event| {
+    app.run(|app, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             commands::llm::stop_server();
+            // 桥接进程是长轮询，不主动收掉会留在后台继续拉消息。
+            let _ = commands::wechat_bridge::wechat_bridge_stop(app.clone());
         }
     });
 }

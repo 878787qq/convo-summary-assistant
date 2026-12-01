@@ -5,4 +5,5 @@ pub mod llm;
 pub mod secure_store;
 pub mod sidecar;
 pub mod tasks;
+pub mod wechat_bridge;
 pub mod wechat_export;

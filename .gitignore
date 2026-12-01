@@ -28,3 +28,8 @@ desktop.ini
 .tmp-vitest/
 *.tmp
 .idea/
+
+# 桥接层：npm 依赖和 tsc 产物不入库，源码在 bridge/vendor/core/src
+bridge/node_modules/
+bridge/vendor/core/lib/
+bridge/*.log

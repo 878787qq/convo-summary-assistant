@@ -1,0 +1,20 @@
+{
+  "name": "convo-wechat-bridge",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Convo Insight 的微信通道桥接层：用 stdio JSON 行协议给桌面端提供收发能力",
+  "main": "bridge.mjs",
+  "scripts": {
+    "build": "tsc -p tsconfig.core.json",
+    "start": "node bridge.mjs"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/qrcode": "^1.5.5",
+    "typescript": "^5.9.2"
+  }
+}
