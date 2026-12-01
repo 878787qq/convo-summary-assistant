@@ -10,6 +10,7 @@ target/
 coverage/
 
 dist.previous-*/
+dist.old*/
 releases/
 .env
 .env.*
