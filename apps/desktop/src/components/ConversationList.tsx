@@ -10,9 +10,9 @@ import Pagination from './Pagination';
 const PAGE_SIZE = 8;
 
 /**
- * 三栏面板统一的可视高度：
- * 视口 - 顶栏 64px - 页面内边距（窄屏 p-5 = 40px，宽屏 p-7 = 56px）。
- * 减多了会留白，减少了会超出窗口、把右侧摘要裁掉，所以这两个数跟 App 的 wrapper 绑死。
+ * 左栏固定高度：视口 - 顶栏 64px - 页面内边距（窄屏 p-5 = 40px，宽屏 p-7 = 56px）。
+ * 高度必须算准，多算会留白、少算会让底部分页条被窗口吃掉。
+ * 只用于左栏——中间时间线与右侧摘要按内容自然撑高，整页滚动。
  */
 export const PAGE_HEIGHT_CLASS = 'h-[calc(100vh-6.5rem)] lg:h-[calc(100vh-7.5rem)]';
 
@@ -81,7 +81,9 @@ export default function ConversationList({ records, selectedId, onSelect, onDele
   };
 
   return (
-    <section className={`${glassCardClass} flex ${PAGE_HEIGHT_CLASS} min-h-[360px] flex-col p-4`}>
+    <section
+      className={`${glassCardClass} flex ${PAGE_HEIGHT_CLASS} min-h-[360px] flex-col self-start p-4 lg:sticky lg:top-[5.75rem]`}
+    >
       <div className="flex items-center justify-between px-1 pb-3">
         <h2 className="text-sm font-semibold text-[#1F2937]">全部会话</h2>
         <span className="text-xs text-[#9CA3AF]">{records.length} 条</span>

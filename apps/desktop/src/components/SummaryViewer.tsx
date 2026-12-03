@@ -182,7 +182,7 @@ export default function SummaryViewer({
   }
 
   return (
-    <section className={cn(glassCardClass, 'flex h-[calc(100vh-6.5rem)] min-h-[360px] flex-col p-5 lg:h-[calc(100vh-7.5rem)]')}>
+    <section className={cn(glassCardClass, 'flex min-h-[420px] flex-col p-5')}>
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold text-[#1F2937]">{record.title}</h2>
@@ -198,7 +198,7 @@ export default function SummaryViewer({
       </div>
 
       {(record.mediaSummary ?? summary.mediaSummary)?.total ? (
-        <div className="mt-4 max-h-[280px] overflow-y-auto rounded-2xl border border-white/70 bg-white/55 p-4">
+        <div className="mt-4 rounded-2xl border border-white/70 bg-white/55 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="flex items-center gap-2 text-sm font-semibold text-[#1F2937]">
               <Images size={15} className="text-[#7C5CFF]" /> 会话媒体附件
