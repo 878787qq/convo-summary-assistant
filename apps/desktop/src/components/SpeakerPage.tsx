@@ -5,7 +5,7 @@
  * 为什么不做成聊天里的一句回答——用户要的是能翻、能筛、能回跳的浏览体验，
  * 一句模型回答既不能翻页也不能定位到原文。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarRange,
   ChevronDown,
@@ -27,6 +27,14 @@ import {
   SPEAKER_RANGE_OPTIONS,
   type SpeakerRange
 } from '../services/speakerCatalog';
+import { paginate, pageOfIndex } from '../services/paginate';
+import Pagination from './Pagination';
+
+/** 说话人每页 20 位：左栏能一屏看完，又不会长到需要滚很久。 */
+const SPEAKER_PAGE_SIZE = 20;
+/** 原话默认每页 30 条，可按用户习惯放大。 */
+const STATEMENT_PAGE_SIZE = 30;
+const STATEMENT_PAGE_OPTIONS = [30, 50, 100];
 
 interface SpeakerPageProps {
   records: ConversationRecord[];
@@ -53,6 +61,13 @@ export default function SpeakerPage({ records, redactEnabled, onLocate, onToast 
   const [conversationId, setConversationId] = useState('');
   const [keyword, setKeyword] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  /** 左栏说话人分页。 */
+  const [speakerPage, setSpeakerPage] = useState(1);
+  /** 右栏原话分页：条数可变，翻页按当前页显示，日期分组只覆盖本页。 */
+  const [statementPage, setStatementPage] = useState(1);
+  const [statementSize, setStatementSize] = useState(STATEMENT_PAGE_SIZE);
+  const speakerListRef = useRef<HTMLDivElement | null>(null);
+  const statementListRef = useRef<HTMLDivElement | null>(null);
 
   // 记录变化后原选中的人可能不存在了（删了会话），退回第一人。
   useEffect(() => {
@@ -73,6 +88,11 @@ export default function SpeakerPage({ records, redactEnabled, onLocate, onToast 
     return speakers.filter((item) => item.name.toLowerCase().includes(key));
   }, [speakers, search]);
 
+  const speakerPaging = useMemo(
+    () => paginate(visibleSpeakers, speakerPage, SPEAKER_PAGE_SIZE),
+    [visibleSpeakers, speakerPage]
+  );
+
   const conversationOptions = useMemo(
     () => (active ? conversationOptionsFor(records, active) : []),
     [records, active]
@@ -86,11 +106,50 @@ export default function SpeakerPage({ records, redactEnabled, onLocate, onToast 
     [records, active, range, keyword, conversationId]
   );
 
-  const groups = useMemo(() => groupByDate(statements), [statements]);
+  const statementPaging = useMemo(
+    () => paginate(statements, statementPage, statementSize),
+    [statements, statementPage, statementSize]
+  );
+
+  // 只对本页语句分组：跨页继续保留「某天 · N 条」的抬头，但不会因为整月数据把页面拉长。
+  const groups = useMemo(() => groupByDate(statementPaging.items), [statementPaging.items]);
   const totalStatements = useMemo(
     () => speakers.reduce((sum, item) => sum + item.count, 0),
     [speakers]
   );
+
+  // 搜索后页码可能越界，回到最后一页；选中的说话人被筛掉了也一样。
+  useEffect(() => {
+    if (speakerPaging.info.page !== speakerPage) setSpeakerPage(speakerPaging.info.page);
+  }, [speakerPaging.info.page, speakerPage]);
+
+  // 选中的人不在当前页时（从别处切人、搜索后跳页），自动翻到他所在的页。
+  useEffect(() => {
+    if (!active) return;
+    const index = visibleSpeakers.findIndex((item) => item.name === active);
+    if (index < 0) return;
+    const target = pageOfIndex(index, SPEAKER_PAGE_SIZE);
+    setSpeakerPage((current) => (current === target ? current : target));
+  }, [active, visibleSpeakers]);
+
+  // 换人、换筛选条件、改每页条数：原话列表都回到第 1 页，否则会停在半截。
+  useEffect(() => {
+    setStatementPage(1);
+  }, [active, range, keyword, conversationId, statementSize]);
+
+  useEffect(() => {
+    if (statementPaging.info.page !== statementPage) setStatementPage(statementPaging.info.page);
+  }, [statementPaging.info.page, statementPage]);
+
+  const changeSpeakerPage = (next: number) => {
+    setSpeakerPage(next);
+    if (speakerListRef.current) speakerListRef.current.scrollTop = 0;
+  };
+
+  const changeStatementPage = (next: number) => {
+    setStatementPage(next);
+    if (statementListRef.current) statementListRef.current.scrollTop = 0;
+  };
 
   const copyAll = async () => {
     if (!active || statements.length === 0) return;
@@ -134,18 +193,21 @@ export default function SpeakerPage({ records, redactEnabled, onLocate, onToast 
             <input
               className={`${inputClass} pl-8 text-xs`}
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setSpeakerPage(1);
+              }}
               placeholder="搜名字"
               aria-label="搜索说话人"
             />
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
+        <div ref={speakerListRef} className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
           {visibleSpeakers.length === 0 && (
             <p className="px-2 py-3 text-xs text-[#9CA3AF]">没有匹配的名字。</p>
           )}
-          {visibleSpeakers.map((item) => {
+          {speakerPaging.items.map((item) => {
             const selected = item.name === active;
             return (
               <button
@@ -179,6 +241,16 @@ export default function SpeakerPage({ records, redactEnabled, onLocate, onToast 
             );
           })}
         </div>
+        <div className="px-2 pb-2">
+          <Pagination
+            total={speakerPaging.info.total}
+            page={speakerPaging.info.page}
+            pageCount={speakerPaging.info.pageCount}
+            onPageChange={changeSpeakerPage}
+            unit="位"
+            compact
+          />
+        </div>
       </aside>
 
       <section className={`${glassCardClass} flex h-[calc(100vh-8.5rem)] min-h-[520px] flex-col overflow-hidden`}>
@@ -196,6 +268,7 @@ export default function SpeakerPage({ records, redactEnabled, onLocate, onToast 
             type="button"
             onClick={() => void copyAll()}
             disabled={statements.length === 0}
+            title={`复制当前筛选下的全部 ${statements.length} 条（不只是本页）`}
             className="ml-auto inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#4F6BFF]/20 bg-white px-2.5 py-1.5 text-xs font-medium text-[#4F6BFF] transition hover:border-[#4F6BFF]/45 hover:bg-[#4F6BFF]/5 disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Copy size={13} /> 复制这些原话
@@ -261,7 +334,7 @@ export default function SpeakerPage({ records, redactEnabled, onLocate, onToast 
           )}
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <div ref={statementListRef} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           {statements.length === 0 && (
             <p className="rounded-xl border border-dashed border-[#4F6BFF]/15 p-6 text-center text-xs leading-5 text-[#9CA3AF]">
               {keyword || conversationId || range !== 'all'
@@ -329,6 +402,19 @@ export default function SpeakerPage({ records, redactEnabled, onLocate, onToast 
               </div>
             </div>
           ))}
+        </div>
+
+        <div className="border-t border-[#4F6BFF]/8 px-5 py-2.5">
+          <Pagination
+            total={statements.length}
+            page={statementPaging.info.page}
+            pageCount={statementPaging.info.pageCount}
+            onPageChange={changeStatementPage}
+            unit="条"
+            pageSize={statementSize}
+            pageSizeOptions={STATEMENT_PAGE_OPTIONS}
+            onPageSizeChange={setStatementSize}
+          />
         </div>
       </section>
     </div>

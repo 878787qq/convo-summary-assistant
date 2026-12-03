@@ -1,9 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Cloud, Database, EyeOff, FolderOpen, RotateCcw, Trash2 } from 'lucide-react';
 import type { ConversationRecord } from '@convo/shared';
 import { cn, glassCardClass } from '@convo/ui';
 import { sourceLabel } from '../services/privacyService';
+import { paginate } from '../services/paginate';
+import Pagination from './Pagination';
 import type { ExportHistoryEntry } from '../services/exportHistory';
+
+/** 授权来源每条信息量较大，一页 8 条；可按需放大。 */
+const SOURCE_PAGE_SIZE = 8;
+const SOURCE_PAGE_OPTIONS = [8, 12, 20];
 
 interface PrivacySettingsProps {
   records: ConversationRecord[];
@@ -59,6 +65,18 @@ export default function PrivacySettings({
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [clearResult, setClearResult] = useState('');
+  const [sourcePage, setSourcePage] = useState(1);
+  const [sourceSize, setSourceSize] = useState(SOURCE_PAGE_SIZE);
+
+  const sourcePaging = useMemo(
+    () => paginate(records, sourcePage, sourceSize),
+    [records, sourcePage, sourceSize]
+  );
+
+  // 删除会话或清除数据后，当前页可能已经不存在，退回最后一页。
+  useEffect(() => {
+    if (sourcePaging.info.page !== sourcePage) setSourcePage(sourcePaging.info.page);
+  }, [sourcePaging.info.page, sourcePage]);
   /** 已记录来源目录的会话数：只用于确认文案，真实匹配在点击后由 Rust 侧完成。 */
   const knownFolderCount = new Set(
     records
@@ -219,7 +237,7 @@ export default function PrivacySettings({
 
         <p className="mt-4 mb-2 text-xs font-medium text-[#6B7280]">工作台中已记录的授权来源</p>
         <div className="space-y-2.5">
-          {records.map((record) => (
+          {sourcePaging.items.map((record) => (
             <div key={record.id} className="rounded-xl border border-white/70 bg-white/60 p-3.5">
               <div className="flex items-center justify-between gap-3">
                 <p className="truncate text-sm font-medium text-[#1F2937]">{record.title}</p>
@@ -236,6 +254,20 @@ export default function PrivacySettings({
             </div>
           ))}
         </div>
+        <Pagination
+          className="mt-3"
+          total={sourcePaging.info.total}
+          page={sourcePaging.info.page}
+          pageCount={sourcePaging.info.pageCount}
+          onPageChange={setSourcePage}
+          unit="条"
+          pageSize={sourceSize}
+          pageSizeOptions={SOURCE_PAGE_OPTIONS}
+          onPageSizeChange={(size) => {
+            setSourceSize(size);
+            setSourcePage(1);
+          }}
+        />
         <div className="mt-5 rounded-xl border border-[#EF4444]/15 bg-[#EF4444]/5 p-4">
           <div className="flex items-center justify-between gap-3">
             <div>

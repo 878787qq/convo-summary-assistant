@@ -462,7 +462,7 @@ export default function ConversationTimeline({
   }
 
   return (
-    <section className={cn(glassCardClass, 'flex min-h-[520px] flex-col p-5')}>
+    <section className={cn(glassCardClass, 'flex h-[calc(100vh-8.5rem)] min-h-[520px] flex-col p-5')}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-[#1F2937]">原文时间轴</h2>

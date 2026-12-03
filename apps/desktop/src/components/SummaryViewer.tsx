@@ -182,7 +182,7 @@ export default function SummaryViewer({
   }
 
   return (
-    <section className={cn(glassCardClass, 'flex min-h-[420px] flex-col p-5')}>
+    <section className={cn(glassCardClass, 'flex h-[calc(100vh-8.5rem)] min-h-[520px] flex-col p-5')}>
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold text-[#1F2937]">{record.title}</h2>

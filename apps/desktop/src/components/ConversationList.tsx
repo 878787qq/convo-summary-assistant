@@ -1,8 +1,13 @@
-import { useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { Check, Image as ImageIcon, MessageCircle, Mic2, Smartphone, Trash2, X } from 'lucide-react';
 import type { ConversationRecord, SourceType } from '@convo/shared';
 import { cn, glassCardClass } from '@convo/ui';
 import { sourceLabel } from '../services/privacyService';
+import { paginate, pageOfIndex } from '../services/paginate';
+import Pagination from './Pagination';
+
+/** 会话列表每页条数：侧栏高度有限，8 条刚好一屏多一点。 */
+const PAGE_SIZE = 8;
 
 function sourceIcon(sourceType: SourceType) {
   if (sourceType === 'audio-import') return Mic2;
@@ -30,10 +35,36 @@ function stop(event: MouseEvent | KeyboardEvent) {
 
 export default function ConversationList({ records, selectedId, onSelect, onDelete }: ConversationListProps) {
   const [confirmingId, setConfirmingId] = useState<string | undefined>();
+  const [page, setPage] = useState(1);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const { items: visibleRecords, info } = useMemo(
+    () => paginate(records, page, PAGE_SIZE),
+    [records, page]
+  );
 
   useEffect(() => {
     setConfirmingId(undefined);
   }, [selectedId]);
+
+  // 删除会话后当前页可能已越界（比如第 3 页只剩 0 条），退回最后一个有效页。
+  useEffect(() => {
+    if (info.page !== page) setPage(info.page);
+  }, [info.page, page]);
+
+  // 从别处（按人查发言回跳、智能体跳转）选中了不在当前页的会话：直接翻过去。
+  useEffect(() => {
+    if (!selectedId) return;
+    const index = records.findIndex((record) => record.id === selectedId);
+    if (index < 0) return;
+    const target = pageOfIndex(index, PAGE_SIZE);
+    setPage((current) => (current === target ? current : target));
+  }, [selectedId, records]);
+
+  const changePage = (next: number) => {
+    setPage(next);
+    if (listRef.current) listRef.current.scrollTop = 0;
+  };
 
   const selectWithKeyboard = (event: KeyboardEvent<HTMLDivElement>, id: string) => {
     if (event.key === 'Enter' || event.key === ' ') {
@@ -43,14 +74,14 @@ export default function ConversationList({ records, selectedId, onSelect, onDele
   };
 
   return (
-    <section className={`${glassCardClass} flex min-h-[420px] flex-col p-4`}>
+    <section className={`${glassCardClass} flex h-[calc(100vh-8.5rem)] min-h-[480px] flex-col p-4`}>
       <div className="flex items-center justify-between px-1 pb-3">
         <h2 className="text-sm font-semibold text-[#1F2937]">全部会话</h2>
         <span className="text-xs text-[#9CA3AF]">{records.length} 条</span>
       </div>
-      <div className="flex-1 space-y-2 overflow-y-auto pr-1">
+      <div ref={listRef} className="flex-1 space-y-2 overflow-y-auto pr-1">
         {records.length === 0 && <p className="px-2 py-8 text-center text-xs text-[#9CA3AF]">暂无会话，请先导入内容</p>}
-        {records.map((record) => {
+        {visibleRecords.map((record) => {
           const Icon = sourceIcon(record.sourceType);
           const active = record.id === selectedId;
           const confirming = confirmingId === record.id;
@@ -164,6 +195,15 @@ export default function ConversationList({ records, selectedId, onSelect, onDele
           );
         })}
       </div>
+      <Pagination
+        total={info.total}
+        page={info.page}
+        pageCount={info.pageCount}
+        onPageChange={changePage}
+        unit="个会话"
+        compact
+        className="mt-2"
+      />
     </section>
   );
 }
