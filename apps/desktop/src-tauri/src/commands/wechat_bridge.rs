@@ -122,6 +122,18 @@ fn describe_io(error: std::io::Error) -> String {
     error.to_string()
 }
 
+/// 回包里的请求 id。
+///
+/// 桌面端发出去的是字符串（`"id":"7"`），但协议也允许数字。两种都认——只认一种会让
+/// 所有回包被静默丢弃，命令一直等到超时，界面就永远显示「未连接」。
+fn reply_id(message: &Value) -> Option<u64> {
+    message.get("id").and_then(|value| {
+        value
+            .as_u64()
+            .or_else(|| value.as_str().and_then(|text| text.trim().parse::<u64>().ok()))
+    })
+}
+
 /// 把子进程的 stdout 逐行读出来：有 `event` 的转成 Tauri 事件，有 `id` 的唤醒等待者。
 fn spawn_reader(app: AppHandle, stdout: std::process::ChildStdout) {
     std::thread::spawn(move || {
@@ -142,7 +154,9 @@ fn spawn_reader(app: AppHandle, stdout: std::process::ChildStdout) {
                 continue;
             }
 
-            let Some(id) = message.get("id").and_then(Value::as_u64) else {
+            // 请求里的 id 是字符串（协议第一版就是这么定的），这里必须两种都认：
+            // 只认数字会让每一个回包都被当成「没有 id」丢掉，表现为前端一直等到超时。
+            let Some(id) = reply_id(&message) else {
                 continue;
             };
             let waiter = {
@@ -347,12 +361,17 @@ pub async fn wechat_bridge_call(
     }
 
     let wait = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS));
+    let cleanup = app.clone();
     tauri::async_runtime::spawn_blocking(move || match receiver.recv_timeout(wait) {
         Ok(outcome) => outcome,
-        Err(RecvTimeoutError::Timeout) => Err(format!(
-            "桥接层 {} 秒内没有回应，可能正在上传文件或网络不通",
-            wait.as_secs()
-        )),
+        Err(RecvTimeoutError::Timeout) => {
+            // 超时后回包可能永远不来。不摘掉等待者，界面每 4 秒轮询一次就会往表里堆一条。
+            cleanup.state::<WechatBridgeState>().lock().pending.remove(&id);
+            Err(format!(
+                "桥接层 {} 秒内没有回应，可能正在上传文件或网络不通",
+                wait.as_secs()
+            ))
+        }
         Err(RecvTimeoutError::Disconnected) => Err("桥接进程已断开".to_string()),
     })
     .await
@@ -441,12 +460,22 @@ fn base64_encode(input: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::base64_encode;
+    use super::{base64_encode, reply_id};
+    use serde_json::json;
 
     #[test]
     fn base64_pads_correctly() {
         assert_eq!(base64_encode(b"a"), "YQ==");
         assert_eq!(base64_encode(b"ab"), "YWI=");
         assert_eq!(base64_encode(b"abc"), "YWJj");
+    }
+
+    #[test]
+    fn reply_id_accepts_string_and_number() {
+        assert_eq!(reply_id(&json!({ "id": "7", "ok": true })), Some(7));
+        assert_eq!(reply_id(&json!({ "id": 7, "ok": true })), Some(7));
+        // 主动推送没有 id，不能被误当成回包。
+        assert_eq!(reply_id(&json!({ "event": "inbound", "data": {} })), None);
+        assert_eq!(reply_id(&json!({ "id": "abc" })), None);
     }
 }
