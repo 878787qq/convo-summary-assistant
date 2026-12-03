@@ -32,6 +32,13 @@ export interface BridgeStatus {
   loggingIn: boolean;
   lastError: string;
   quota: BridgeQuota;
+  /** 文件信箱：把消息转给定时任务执行时的状态；老版本桥接没有这个字段。 */
+  mailbox?: {
+    enabled: boolean;
+    ownerPeerId: string;
+    dir: string;
+    pending: number;
+  };
   stateDir: string;
   qrPath: string;
 }

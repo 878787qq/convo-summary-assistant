@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Loader2, LogOut, MessageSquare, QrCode, RefreshCw, Send, ShieldAlert } from 'lucide-react';
+import { CheckCircle2, Inbox, Loader2, LogOut, MessageSquare, QrCode, RefreshCw, Send, ShieldAlert } from 'lucide-react';
 import { glassCardClass } from '@convo/ui';
 import {
   describeInbound,
@@ -218,6 +218,18 @@ export default function WechatBridgePanel() {
           </dd>
         </div>
       </dl>
+
+      {status?.mailbox?.enabled && (
+        <p className="mt-3 flex items-start gap-1.5 rounded-xl bg-[#4F6BFF]/6 px-3 py-2 text-[11.5px] leading-5 text-[#4B5563]">
+          <Inbox size={13} className="mt-0.5 shrink-0 text-[#4F6BFF]" />
+          <span>
+            传话筒已开启：消息交给定时任务处理，待发回 {status.mailbox.pending} 条
+            {status.mailbox.ownerPeerId === ''
+              ? ' · 尚未绑定主人，下一条消息的发送者会被认领'
+              : ` · 只认 ${status.mailbox.ownerPeerId}`}
+          </span>
+        </p>
+      )}
 
       {runtime && (!runtime.nodeReady || !runtime.scriptReady) && (
         <p className="mt-3 flex items-start gap-1.5 rounded-xl bg-[#B45309]/8 px-3 py-2 text-xs text-[#B45309]">

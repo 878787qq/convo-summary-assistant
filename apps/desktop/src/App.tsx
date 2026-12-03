@@ -906,7 +906,10 @@ export default function App() {
 
     void onBridgeEvent((event) => {
       if (event.event !== 'inbound') return;
-      const inbound = event.data as { text?: string } | undefined;
+      const inbound = event.data as { text?: string; mailbox?: boolean } | undefined;
+      // 已经转给信箱执行器的那条不再在这里回：否则同一个问题会收到两个答案，
+      // 还要多占一个回复窗口的额度。
+      if (inbound?.mailbox === true) return;
       const text = (inbound?.text ?? '').trim();
       if (text === '') return;
       void run(text);

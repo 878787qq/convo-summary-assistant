@@ -16,10 +16,12 @@
 
 import { createInterface } from 'node:readline'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { extname, join, resolve } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 
 import QRCode from 'qrcode'
+
+import { Mailbox, inboxFileName, startOutboxWatcher } from './mailbox.mjs'
 
 import {
   ChannelMonitor,
@@ -79,6 +81,7 @@ const runtime = {
   loggingIn: false,
   lastError: '',
   abort: new AbortController(),
+  mailboxWatcher: undefined,
 }
 
 const emit = (message) => {
@@ -88,6 +91,15 @@ const log = (message) => {
   process.stderr.write(`[wechat-bridge] ${message}\n`)
 }
 const describe = (error) => (error instanceof Error ? error.message : String(error))
+
+/**
+ * 文件信箱：把消息转给没有常驻进程的执行器（WorkBuddy 定时任务）。
+ * 默认落在状态目录的上一级，和 `wechat/` 平级。
+ */
+const mailbox = new Mailbox({
+  dir: resolve(argValue('--mailbox', join(dirname(stateDir), 'mailbox'))),
+  log,
+})
 
 async function readBridge() {
   try {
@@ -114,6 +126,7 @@ async function loadAccount() {
 
 async function status() {
   const bridge = await readBridge()
+  const mail = await mailbox.readConfig()
   return {
     loggedIn: runtime.account !== undefined,
     accountId: runtime.account?.accountId ?? '',
@@ -125,6 +138,12 @@ async function status() {
     lastError: runtime.lastError,
     // 当前窗口还剩几条；窗口变了（换了 context_token）就自动回到满额。
     quota: await quotaSnapshot(runtime.account, bridge),
+    mailbox: {
+      enabled: mail.enabled,
+      ownerPeerId: mail.ownerPeerId,
+      dir: mailbox.dir,
+      pending: await mailbox.countPending(),
+    },
     stateDir,
     qrPath,
   }
@@ -146,6 +165,55 @@ async function emitStatus() {
 }
 
 /**
+ * 把一条入站消息落成信件，交给外部执行器。
+ *
+ * 未启用时返回 false，调用方继续走原来的本地只读遥控，行为完全不变。
+ * 启用后只认「主人」一个人：这个号是个人助手，任何陌生人都能下命令是说不通的。
+ */
+async function relayToMailbox(message) {
+  const config = await mailbox.readConfig()
+  if (config.enabled !== true) return false
+
+  const text = String(message.text ?? '').trim()
+  if (text === '') return false
+
+  let owner = config.ownerPeerId
+  if (owner === '') {
+    // 第一次收到消息的人就是主人。启动时会先用上次的会话对象预填，正常不会走到这里。
+    owner = message.peerId
+    await mailbox.writeConfig({ ownerPeerId: owner })
+    log(`信箱认领主人：${owner}`)
+  }
+  if (message.peerId !== owner) {
+    log(`已忽略非主人消息：${message.peerId}`)
+    return false
+  }
+
+  const fileName = inboxFileName({ receivedAt: message.receivedAt, messageId: message.messageId })
+  const entry = {
+    id: fileName.replace(/\.json$/, ''),
+    peerId: message.peerId,
+    conversationId: message.conversationId,
+    text,
+    mediaCount: message.media?.length ?? 0,
+    messageId: message.messageId ?? '',
+    receivedAt: message.receivedAt,
+    createdAt: new Date().toISOString(),
+  }
+  const result = await mailbox.saveInbound(entry, fileName)
+  log(result.written ? `已投递信箱：${fileName}` : `信箱里已有这一封：${fileName}`)
+  return true
+}
+
+/** 执行器写完回件后由轮询器调用；配额与错误翻译都走原来的发送函数。 */
+async function relaySend(entry) {
+  if (entry.file !== '') {
+    return sendFileNow({ peerId: entry.peerId, path: entry.file, text: entry.caption })
+  }
+  return sendTextNow({ peerId: entry.peerId, text: entry.text })
+}
+
+/**
  * 收消息。contextToken 要回写进 core 的状态，主动推送时才能落进同一个会话。
  */
 async function handleInbound(message) {
@@ -156,6 +224,13 @@ async function handleInbound(message) {
       perAccount[message.conversationId] = message.contextToken
     }
   })
+  let relayed = false
+  try {
+    relayed = await relayToMailbox(message)
+  } catch (error) {
+    // 写信箱失败不能连累入站本身：界面上的「最近收到消息」还得更新。
+    log(`投递信箱失败：${describe(error)}`)
+  }
   emit({
     event: 'inbound',
     data: {
@@ -165,6 +240,8 @@ async function handleInbound(message) {
       mediaCount: message.media?.length ?? 0,
       messageId: message.messageId ?? '',
       receivedAt: message.receivedAt,
+      // 交给执行器的那条，界面就不要再自动回一遍，否则手机上会收到两个答案。
+      mailbox: relayed,
     },
   })
 }
@@ -445,6 +522,7 @@ const methods = {
   'send.file': (params) => sendFileNow(params),
   shutdown: async () => {
     runtime.abort.abort()
+    runtime.mailboxWatcher?.stop()
     setTimeout(() => process.exit(0), 150).unref()
     return { ok: true }
   },
@@ -476,6 +554,21 @@ async function handleLine(line) {
 async function main() {
   await mkdir(stateDir, { recursive: true })
   log(`状态目录：${stateDir}`)
+
+  const mailConfig = await mailbox.ensure()
+  // 以前用过本地遥控的话 bridge.json 里已经有「发给谁」，沿用它当主人，
+  // 免得启用后变成「第一条消息是谁发的，谁就是主人」。
+  if (mailConfig.ownerPeerId === '') {
+    const bridge = await readBridge()
+    if (typeof bridge.peerId === 'string' && bridge.peerId !== '') {
+      await mailbox.writeConfig({ ownerPeerId: bridge.peerId })
+      log(`信箱主人沿用上次会话对象：${bridge.peerId}`)
+    }
+  }
+  if (mailConfig.enabled) {
+    runtime.mailboxWatcher = startOutboxWatcher({ mailbox, send: relaySend, log })
+    log(`信箱已启用，回件目录：${mailbox.outboxDir}`)
+  }
 
   const account = await loadAccount()
   if (account !== undefined) {
