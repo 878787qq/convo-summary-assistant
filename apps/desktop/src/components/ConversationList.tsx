@@ -9,6 +9,13 @@ import Pagination from './Pagination';
 /** 会话列表每页条数：侧栏高度有限，8 条刚好一屏多一点。 */
 const PAGE_SIZE = 8;
 
+/**
+ * 三栏面板统一的可视高度：
+ * 视口 - 顶栏 64px - 页面内边距（窄屏 p-5 = 40px，宽屏 p-7 = 56px）。
+ * 减多了会留白，减少了会超出窗口、把右侧摘要裁掉，所以这两个数跟 App 的 wrapper 绑死。
+ */
+export const PAGE_HEIGHT_CLASS = 'h-[calc(100vh-6.5rem)] lg:h-[calc(100vh-7.5rem)]';
+
 function sourceIcon(sourceType: SourceType) {
   if (sourceType === 'audio-import') return Mic2;
   if (sourceType === 'mobile-capture') return Smartphone;
@@ -74,7 +81,7 @@ export default function ConversationList({ records, selectedId, onSelect, onDele
   };
 
   return (
-    <section className={`${glassCardClass} flex h-[calc(100vh-8.5rem)] min-h-[480px] flex-col p-4`}>
+    <section className={`${glassCardClass} flex ${PAGE_HEIGHT_CLASS} min-h-[360px] flex-col p-4`}>
       <div className="flex items-center justify-between px-1 pb-3">
         <h2 className="text-sm font-semibold text-[#1F2937]">全部会话</h2>
         <span className="text-xs text-[#9CA3AF]">{records.length} 条</span>

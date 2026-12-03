@@ -318,7 +318,7 @@ export default function AgentWorkspace({
 
   return (
     <div className="animate-fade-up grid gap-5 xl:grid-cols-[minmax(0,1fr)_272px]">
-      <section className={`${glassCardClass} flex h-[calc(100vh-8.5rem)] min-h-[520px] flex-col overflow-hidden`}>
+      <section className={`${glassCardClass} flex h-[calc(100vh-6.5rem)] min-h-[360px] flex-col overflow-hidden lg:h-[calc(100vh-7.5rem)]`}>
         <header className="flex items-center gap-2.5 border-b border-[#4F6BFF]/8 px-5 py-3">
           <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-[#4F6BFF] to-[#7C5CFF] text-white">
             <Sparkles size={15} />
@@ -429,7 +429,7 @@ export default function AgentWorkspace({
         </footer>
       </section>
 
-      <aside className={`${glassCardClass} flex h-[calc(100vh-8.5rem)] min-h-[520px] flex-col overflow-hidden p-0`}>
+      <aside className={`${glassCardClass} flex h-[calc(100vh-6.5rem)] min-h-[360px] flex-col overflow-hidden p-0 lg:h-[calc(100vh-7.5rem)]`}>
         <div className="flex items-center gap-2 border-b border-[#4F6BFF]/8 px-4 py-3">
           <Zap size={14} className="text-[#F59E0B]" />
           <p className="text-sm font-semibold text-[#1F2937]">功能</p>
