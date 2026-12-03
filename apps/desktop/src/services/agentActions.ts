@@ -139,6 +139,46 @@ export function findAgentAction(id: AgentActionId): AgentAction | undefined {
   return AGENT_ACTIONS.find((action) => action.id === id);
 }
 
+/** 去掉句末标点与多余空白，用来比对「这句话是不是某个固定指令」。 */
+function normalizeIntent(text: string): string {
+  return text.trim().replace(/[。！？!?，,；;：:\s]+$/g, '').toLowerCase();
+}
+
+/**
+ * 把用户输入识别成功能动作。
+ *
+ * 只认「整句就是那条指令」或很明确的短指令，避免普通提问里出现「摘要」两个字
+ * 就被强行跳页。优先精确匹配按钮提示词，其次才是少量口语别名。
+ */
+export function resolveAgentIntent(text: string): AgentAction | undefined {
+  const normalized = normalizeIntent(text);
+  if (!normalized) return undefined;
+
+  for (const action of AGENT_ACTIONS) {
+    if (normalizeIntent(action.prompt) === normalized) return action;
+  }
+
+  // 只认短指令，不做「包含关键词就跳」：避免「帮我分析一下这个摘要」被误判成看摘要。
+  const shortcuts: Array<{ id: AgentActionId; phrases: string[] }> = [
+    { id: 'summary', phrases: ['会话摘要', '看摘要', '看下摘要', '帮我看下摘要', '查看摘要'] },
+    { id: 'tasks', phrases: ['今日待办', '今天待办', '待办'] },
+    { id: 'speaker', phrases: ['按人查发言'] },
+    { id: 'goods', phrases: ['货品清单', '整理货品清单'] },
+    { id: 'print', phrases: ['生成打印文件', '打印'] },
+    { id: 'fetch-wechat', phrases: ['抓取本机微信', '扫描本机微信', '抓取微信'] },
+    { id: 'bridge', phrases: ['微信通道'] },
+    { id: 'backup', phrases: ['隐私与备份', '数据备份'] },
+    { id: 'batch-dir', phrases: ['批量导入目录', '批量导入'] },
+    { id: 'import-file', phrases: ['导入聊天记录'] }
+  ];
+  for (const shortcut of shortcuts) {
+    if (shortcut.phrases.some((phrase) => normalizeIntent(phrase) === normalized)) {
+      return findAgentAction(shortcut.id);
+    }
+  }
+  return undefined;
+}
+
 /**
  * 动作的前置条件：返回 `undefined` 表示可以执行，返回字符串表示禁用原因。
  *

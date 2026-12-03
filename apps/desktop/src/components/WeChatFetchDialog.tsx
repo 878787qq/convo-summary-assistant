@@ -130,6 +130,9 @@ export default function WeChatFetchDialog({
   const [notice, setNotice] = useState('');
   const [progress, setProgress] = useState<Record<string, ChatProgress>>({});
   const [runningName, setRunningName] = useState('');
+  /** 扫描阶段进度：环境检查 → 准备运行环境 → 读账号 → 列会话 → 完成。 */
+  const [scanStep, setScanStep] = useState(0);
+  const [scanLabel, setScanLabel] = useState('');
   /** 导出核心返回后为 true：进度条的第一小步完成。 */
   const [exportReady, setExportReady] = useState(false);
   const [lastFocus, setLastFocus] = useState<string | undefined>();
@@ -145,8 +148,37 @@ export default function WeChatFetchDialog({
     if (!open) return;
     setError('');
     setNotice('');
+    setScanStep(0);
+    setScanLabel('');
     setPhase((current) => (current === 'running' || current === 'done' ? current : chats.length > 0 ? 'ready' : 'idle'));
   }, [open, chats.length]);
+
+  /**
+   * 打开窗口就先读一次账号：账号下拉框不用等用户点「扫描」才出现。
+   * 环境还没准备好时静默跳过，真正扫描时再走准备流程并给出提示。
+   */
+  useEffect(() => {
+    if (!open || !isDesktopRuntime()) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const current = await getEnvironment();
+        if (cancelled) return;
+        setEnv(current);
+        if (!current.ready) return;
+        const result = await listAccounts();
+        if (cancelled) return;
+        setAccounts(result.accounts);
+        if (result.error) setError(result.error);
+        setDbDir((value) => value || (result.accounts.length === 1 ? result.accounts[0].dbDir : ''));
+      } catch {
+        // 预加载失败不打扰用户；点扫描时会给出具体原因。
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   const importedUsernames = useMemo(() => {
     const set = new Set<string>();
@@ -187,6 +219,7 @@ export default function WeChatFetchDialog({
         : runningName
           ? `正在导入：${runningName}`
           : '正在逐条导入会话…';
+  const scanPercent = Math.min(100, Math.round((scanStep / 5) * 100));
 
   const commitRename = () => {
     if (!editing) return;
@@ -233,12 +266,18 @@ export default function WeChatFetchDialog({
     }
     setPhase('scanning');
     setError('');
+    setScanStep(1);
+    setScanLabel('检查本机微信环境…');
     setNotice('正在只读检查本机微信环境……首次使用需要准备离线运行环境，可能需要一两分钟。');
     try {
       let current = await getEnvironment();
       if (!current.runtimeOk) throw new Error('本机缺少可用的 Python 运行环境，无法读取微信数据库。');
+      setScanStep(2);
+      setScanLabel(current.ready ? '运行环境已就绪…' : '首次准备离线运行环境，可能需要一两分钟…');
       if (!current.ready) current = await prepareEnvironment();
       setEnv(current);
+      setScanStep(3);
+      setScanLabel('读取微信账号…');
       const accountResult = await listAccounts();
       setAccounts(accountResult.accounts);
       if (accountResult.error) setError(accountResult.error);
@@ -246,14 +285,20 @@ export default function WeChatFetchDialog({
       if (accountResult.multiple && !dbDir) {
         setDbDir('');
         setPhase('idle');
+        setScanStep(0);
+        setScanLabel('');
         setNotice('检测到多个微信账号，请先选择要抓取哪个账号。');
         return;
       }
       setDbDir(picked);
+      setScanStep(4);
+      setScanLabel('列出本机会话（只读元数据）…');
       setNotice('正在列出本机会话（只读元数据，不读聊天正文）……');
       const listed = await listChats('', picked || undefined, true);
       setCatalog(listed);
       setChats(listed.chats);
+      setScanStep(5);
+      setScanLabel('扫描完成');
       setPhase('ready');
       setNotice(
         `共发现 ${listed.chat_count} 个会话${listed.contacts_available ? '' : '（本机通讯录不可用，名称可能显示为账号）'}。` +
@@ -443,20 +488,25 @@ export default function WeChatFetchDialog({
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    {accounts.length > 1 && (
+                    <label className="flex items-center gap-1.5 text-[11px] text-[#6B7280]">
+                      <span className="shrink-0">微信账号</span>
                       <select
                         value={dbDir}
                         onChange={(event) => setDbDir(event.target.value)}
+                        disabled={busy}
+                        title={accounts.length > 1 ? '检测到多个账号，请选择要抓取哪一个' : '打开窗口时自动检测，扫描时可重新读取'}
                         className={`${inputClass} h-9 max-w-[220px] text-xs`}
                       >
-                        <option value="">选择微信账号</option>
+                        <option value="">
+                          {accounts.length > 1 ? '请选择微信账号' : '自动检测微信账号'}
+                        </option>
                         {accounts.map((account) => (
                           <option key={account.dbDir} value={account.dbDir}>
                             {account.name}
                           </option>
                         ))}
                       </select>
-                    )}
+                    </label>
                     <button
                       type="button"
                       onClick={() => void scan()}
@@ -483,6 +533,27 @@ export default function WeChatFetchDialog({
                   </p>
                 )}
                 {notice && <p className="mt-2 text-[11px] leading-5 text-[#4B5563]">{notice}</p>}
+                {phase === 'scanning' && (
+                  <div
+                    className="mt-2 rounded-xl bg-white/75 px-3 py-2"
+                    role="progressbar"
+                    aria-valuenow={scanPercent}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-[#4B5563]">
+                      <span className="min-w-0 truncate">{scanLabel || '正在扫描…'}</span>
+                      <span className="shrink-0 font-semibold text-[#1D4ED8]">{scanPercent}%</span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[#E5E7EB]">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-[#4F6BFF] to-[#2DD4BF] transition-[width] duration-300"
+                        style={{ width: `${scanPercent}%` }}
+                      />
+                    </div>
+                    <p className="mt-1 text-[10px] text-[#9CA3AF]">只读会话元数据，不读取聊天正文。</p>
+                  </div>
+                )}
                 {error && (
                   <p className="mt-2 flex items-start gap-1.5 rounded-xl bg-[#FEF2F2] px-3 py-2 text-[11px] leading-5 text-[#B91C1C]">
                     <AlertCircle size={13} className="mt-0.5 shrink-0" /> {error}

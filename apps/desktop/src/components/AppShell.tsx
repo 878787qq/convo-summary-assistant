@@ -26,7 +26,6 @@ export type TabKey =
   | 'speaker'
   | 'wechat'
   | 'tasks'
-  | 'knowledge'
   | 'settings';
 
 /** 页签清单：智能体模式的「功能页面」也复用它，避免两处各写一份。 */
@@ -36,7 +35,6 @@ export const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: typeof LayoutD
   { key: 'speaker', label: '按人查发言', icon: UserRound },
   { key: 'wechat', label: '微信本机导出', icon: MessageSquareMore },
   { key: 'tasks', label: '任务中心', icon: ListTodo },
-  { key: 'knowledge', label: '知识库问答', icon: BrainCircuit },
   { key: 'settings', label: '隐私与智能体', icon: ShieldCheck }
 ];
 

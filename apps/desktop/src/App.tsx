@@ -22,7 +22,6 @@ import DataBackupPanel from './components/DataBackupPanel';
 import GoodsListPanel from './components/GoodsListPanel';
 import GoodsListPreview from './components/GoodsListPreview';
 import ImportBatchDialog from './components/ImportBatchDialog';
-import KnowledgeChat from './components/KnowledgeChat';
 import ProcessingQueue from './components/ProcessingQueue';
 import PrivacySettings from './components/PrivacySettings';
 import ModelCloudPanel from './components/ModelCloudPanel';
@@ -108,7 +107,6 @@ const TAB_LABELS: Record<TabKey, string> = {
   speaker: '按人查发言',
   wechat: '微信本机导出',
   tasks: '任务中心',
-  knowledge: '知识库问答',
   settings: '隐私与智能体'
 };
 
@@ -1242,6 +1240,14 @@ export default function App() {
     }
   };
 
+  /** 回复落地：切回自己操作并停在该页；左侧「功能页面」也复用它。 */
+  const openTab = (next: TabKey) => {
+    setTab(next);
+    setMode('manual');
+    saveUiMode('manual');
+    setToast(`已切换到「自己操作」· ${TAB_LABELS[next]}`);
+  };
+
   const runAgentAction = async (action: AgentAction) => {
     const id = resolveChat();
     const extra: Partial<AgentContext> = {};
@@ -1284,14 +1290,10 @@ export default function App() {
       makeAgentEntry('user', action.prompt),
       makeAgentEntry('assistant', answer.text, { action: answer.action })
     ]);
-  };
 
-  /** 回复里的「打开 X」与左侧「功能页面」共用：切回自己操作并停在该页。 */
-  const openTab = (next: TabKey) => {
-    setTab(next);
-    setMode('manual');
-    saveUiMode('manual');
-    setToast(`已切换到「自己操作」· ${TAB_LABELS[next]}`);
+    // 纯跳转类动作不再在聊天里留「打开 X」按钮：回车后直接落地到目标页。
+    // 需要弹面板/对话框的动作（抓取、货品、打印、批量导入）已经打开了自己的界面，不再切模式。
+    if (action.tab && !action.run) openTab(action.tab);
   };
 
   const switchMode = (next: UiMode) => {
@@ -1368,7 +1370,6 @@ export default function App() {
             }}
             onAsk={(text) => void askAgent(text)}
             onAction={(action) => void runAgentAction(action)}
-            onOpenTab={openTab}
             unavailable={actionAvailability(agentContext())}
           />
         ) : (
@@ -1526,33 +1527,6 @@ export default function App() {
               onExported={handleExportRecorded}
               lastExportPath={exportHistory[0]?.directories[0]}
             />
-          </div>
-        )}
-
-        {tab === 'knowledge' && (
-          <div className="animate-fade-up grid gap-5 xl:grid-cols-[1fr_280px]">
-            <KnowledgeChat
-              onOpenGoodsList={() => openGoodsPanel()}
-              onOpenWeChatFetch={() => setFetchOpen(true)}
-              onAsk={handleAsk}
-              llm={llmInfo}
-              onStartLlm={async (vulkan) => setLlmInfo(await llmStart(vulkan))}
-            />
-            <aside className={`${glassCardClass} h-fit p-5`}>
-              <h3 className="text-sm font-semibold text-[#1F2937]">检索范围</h3>
-              <div className="mt-4 space-y-3 text-sm text-[#4B5563]">
-                <div className="flex items-center justify-between rounded-xl bg-white/60 p-3">
-                  <span>聊天记录</span><span className="text-[#4F6BFF]">{records.filter((r) => r.sourceType.includes('chat') || r.sourceType === 'manual-paste').length}</span>
-                </div>
-                <div className="flex items-center justify-between rounded-xl bg-white/60 p-3">
-                  <span>通话转写</span><span className="text-[#7C5CFF]">{records.filter((r) => r.sourceType === 'audio-import' || r.sourceType === 'mobile-capture').length}</span>
-                </div>
-                <div className="flex items-center justify-between rounded-xl bg-white/60 p-3">
-                  <span>结构化摘要</span><span className="text-[#2DD4BF]">{summaries.length}</span>
-                </div>
-              </div>
-              <p className="mt-4 text-xs leading-5 text-[#9CA3AF]">回答基于本地索引生成，并附带来源片段。引用可帮助快速回到原始会话核对。</p>
-            </aside>
           </div>
         )}
 

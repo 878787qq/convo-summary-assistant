@@ -19,7 +19,13 @@ import {
   Zap
 } from 'lucide-react';
 import { glassCardClass, inputClass } from '@convo/ui';
-import { AGENT_ACTIONS, AGENT_GROUPS, type AgentAction, type AgentActionId } from '../services/agentActions';
+import {
+  AGENT_ACTIONS,
+  AGENT_GROUPS,
+  resolveAgentIntent,
+  type AgentAction,
+  type AgentActionId
+} from '../services/agentActions';
 import type { AgentConversation, AgentEntry } from '../services/agentChatStore';
 import { NAV_ITEMS, type TabKey } from './AppShell';
 
@@ -61,6 +67,35 @@ function formatWhen(at: number): string {
   const mm = `${date.getMinutes()}`.padStart(2, '0');
   if (sameDay) return `${hh}:${mm}`;
   return `${date.getMonth() + 1}/${date.getDate()}`;
+}
+
+/**
+ * 输入框记忆：按对话 id 存到 localStorage，切换页面/对话回来内容还在。
+ * 只存文本与待执行动作 id，不存任何聊天内容以外的数据。
+ */
+interface AgentDraftState {
+  key: string;
+  text: string;
+  actionId: AgentActionId | null;
+}
+
+function draftKeyOf(conversation: AgentConversation | undefined): string {
+  return `convo-agent-draft-v1:${conversation?.id ?? 'new'}`;
+}
+
+function loadDraft(key: string): { text: string; actionId: AgentActionId | null } {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return { text: '', actionId: null };
+    const parsed = JSON.parse(raw) as { text?: unknown; actionId?: unknown };
+    const actionId =
+      typeof parsed.actionId === 'string' && AGENT_ACTIONS.some((action) => action.id === parsed.actionId)
+        ? (parsed.actionId as AgentActionId)
+        : null;
+    return { text: typeof parsed.text === 'string' ? parsed.text : '', actionId };
+  } catch {
+    return { text: '', actionId: null };
+  }
 }
 
 /** 智能体模式下的左侧栏：新建对话 + 最近对话 + 折叠的「功能页面」。 */
@@ -156,10 +191,8 @@ interface AgentWorkspaceProps {
   onStartLlm: () => void;
   /** 自由输入：走完整的问答/指令处理。 */
   onAsk: (text: string) => void;
-  /** 用户确认后真正执行（打开面板 / 拉目录 / 生成清单）。 */
+  /** 用户回车确认后真正执行（打开面板 / 拉目录 / 生成清单）。 */
   onAction: (action: AgentAction) => void;
-  /** 回复里的「打开 X」：切到自己操作的对应页签。 */
-  onOpenTab: (tab: TabKey) => void;
   /** 前置条件不满足的动作：id → 禁用原因，界面据此置灰并说明原因。 */
   unavailable?: Partial<Record<AgentActionId, string>>;
 }
@@ -169,13 +202,11 @@ const QUICK_ACTIONS: AgentActionId[] = ['tasks', 'summary', 'goods'];
 function EntryBubble({
   entry,
   busy,
-  onAsk,
-  onOpenTab
+  onAsk
 }: {
   entry: AgentEntry;
   busy: boolean;
   onAsk: (text: string) => void;
-  onOpenTab: (tab: TabKey) => void;
 }) {
   const isUser = entry.role === 'user';
   return (
@@ -195,17 +226,6 @@ function EntryBubble({
         }`}
       >
         <p className="whitespace-pre-wrap">{entry.text}</p>
-        {entry.action && (
-          <div className="mt-2.5 border-t border-[#4F6BFF]/10 pt-2.5">
-            <button
-              type="button"
-              onClick={() => onOpenTab(entry.action!.tab)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#4F6BFF]/22 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#4F6BFF] transition hover:border-[#4F6BFF]/45 hover:bg-[#4F6BFF]/5"
-            >
-              {entry.action.label} →
-            </button>
-          </div>
-        )}
         {entry.choices && entry.choices.length > 0 && (
           <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-[#4F6BFF]/10 pt-2.5">
             {entry.choices.map((choice) => (
@@ -233,15 +253,35 @@ export default function AgentWorkspace({
   onStartLlm,
   onAsk,
   onAction,
-  onOpenTab,
   unavailable
 }: AgentWorkspaceProps) {
-  const [draft, setDraft] = useState('');
-  /** 点了功能按钮但还没确认的动作：只填进输入框，等用户点「执行」。 */
-  const [pending, setPending] = useState<AgentAction | null>(null);
+  const draftKey = draftKeyOf(conversation);
+  const [draftState, setDraftState] = useState<AgentDraftState>(() => ({
+    key: draftKey,
+    ...loadDraft(draftKey)
+  }));
+  // 切换对话时换一份草稿；React 会在提交前重新渲染，不会把旧内容写到新 key。
+  if (draftState.key !== draftKey) {
+    setDraftState({ key: draftKey, ...loadDraft(draftKey) });
+  }
+  const draft = draftState.text;
+  const pending = draftState.actionId
+    ? AGENT_ACTIONS.find((action) => action.id === draftState.actionId) ?? null
+    : null;
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const messages = conversation?.messages ?? [];
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        draftState.key,
+        JSON.stringify({ text: draftState.text, actionId: draftState.actionId })
+      );
+    } catch {
+      // 隐私模式或存储已满时忽略，输入框本身仍然可用。
+    }
+  }, [draftState]);
 
   useEffect(() => {
     const el = listRef.current;
@@ -249,51 +289,32 @@ export default function AgentWorkspace({
   }, [messages.length, busy]);
 
   /**
-   * 点功能按钮 = 把提示词填进输入框，**不执行**。
-   * 之前是「点完立刻弹窗」，用户还没确认就跳出界面，容易误解成误触。
+   * 点功能按钮 = 把提示词填进输入框，**不执行**；用户按回车才算确认。
+   * 不再有额外的「执行」按钮，减少一次多余点击。
    */
   const inject = (action: AgentAction) => {
     if (unavailable?.[action.id]) return;
-    setPending(action);
-    setDraft(action.prompt);
+    setDraftState((current) => ({ ...current, text: action.prompt, actionId: action.id }));
     requestAnimationFrame(() => {
       inputRef.current?.focus();
       inputRef.current?.select();
     });
   };
 
-  const runPending = () => {
-    if (!pending) return;
-    // 极少数情况：注入后货品清单被删了，这条动作已经不成立，别硬跑。
-    if (unavailable?.[pending.id]) {
-      setPending(null);
-      return;
-    }
-    const action = pending;
-    setPending(null);
-    setDraft('');
-    onAction(action);
-  };
-
-  const clearPending = () => {
-    setPending(null);
-    setDraft('');
-  };
-
   const submit = () => {
     const text = draft.trim();
     if (text === '' || busy) return;
-    if (pending && text === pending.prompt.trim()) {
-      runPending();
+    // 注入的动作原样回车，或手动输入同一条固定指令，都直接执行。
+    const action = pending && text === pending.prompt.trim() ? pending : resolveAgentIntent(text);
+    if (action) {
+      if (unavailable?.[action.id]) return;
+      setDraftState((current) => ({ ...current, text: '', actionId: null }));
+      onAction(action);
       return;
     }
-    setPending(null);
-    setDraft('');
+    setDraftState((current) => ({ ...current, text: '', actionId: null }));
     onAsk(text);
   };
-
-  /** 输入框内容仍等于注入的提示词时，发送按钮就是「执行」。 */
-  const pendingReady = pending !== null && draft.trim() === pending.prompt.trim();
 
   return (
     <div className="animate-fade-up grid gap-5 xl:grid-cols-[minmax(0,1fr)_272px]">
@@ -304,7 +325,7 @@ export default function AgentWorkspace({
           </span>
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-semibold text-[#1F2937]">{conversation?.title ?? '新对话'}</p>
-            <p className="truncate text-[11px] text-[#9CA3AF]">右侧按钮先把话填进输入框，确认后再执行</p>
+            <p className="truncate text-[11px] text-[#9CA3AF]">右侧按钮会把指令填进输入框，回车即执行</p>
           </div>
           {!llmRunning && (
             <button
@@ -323,7 +344,7 @@ export default function AgentWorkspace({
             <div className="rounded-2xl border border-[#4F6BFF]/10 bg-white/55 p-4">
               <p className="text-sm font-semibold text-[#1F2937]">从这里开始</p>
               <p className="mt-1 text-xs leading-5 text-[#9CA3AF]">
-                右侧功能栏的按钮会把提示词填进输入框，你点「执行」才真正跑；也可以直接在下面打字问我。
+                右侧功能栏的按钮会把指令填进输入框，按回车就执行；也可以直接在下面打字问我。
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
                 {(['tasks', 'goods', 'bridge'] as AgentActionId[]).map((id) => {
@@ -344,7 +365,7 @@ export default function AgentWorkspace({
             </div>
           )}
           {messages.map((entry) => (
-            <EntryBubble key={entry.id} entry={entry} busy={busy} onAsk={onAsk} onOpenTab={onOpenTab} />
+            <EntryBubble key={entry.id} entry={entry} busy={busy} onAsk={onAsk} />
           ))}
           {busy && (
             <div className="flex gap-3">
@@ -359,32 +380,6 @@ export default function AgentWorkspace({
         </div>
 
         <footer className="border-t border-[#4F6BFF]/8 px-4 py-3">
-          {pending && (
-            <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-3 py-2">
-              <Zap size={13} className="shrink-0 text-[#B45309]" />
-              <span className="text-[11.5px] font-medium text-[#92400E]">待执行：{pending.label}</span>
-              <span className="text-[10.5px] text-[#B45309]/80">
-                已填入下方输入框，确认后才会真正执行
-              </span>
-              <div className="ml-auto flex shrink-0 gap-1.5">
-                <button
-                  type="button"
-                  onClick={clearPending}
-                  className="cursor-pointer rounded-lg px-2 py-1 text-[11px] text-[#92400E] transition hover:bg-[#F59E0B]/15"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  onClick={runPending}
-                  disabled={busy}
-                  className="cursor-pointer rounded-lg bg-[#F59E0B] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[#D97706] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  执行
-                </button>
-              </div>
-            </div>
-          )}
           <div className="mb-2 flex flex-wrap gap-1.5">
             {QUICK_ACTIONS.map((id) => {
               const action = AGENT_ACTIONS.find((item) => item.id === id);
@@ -408,10 +403,8 @@ export default function AgentWorkspace({
               className={inputClass}
               value={draft}
               onChange={(event) => {
-                const next = event.target.value;
-                setDraft(next);
-                // 用户改了这句话，就不再算「那一条待执行动作」，避免误执行。
-                if (pending && next.trim() !== pending.prompt.trim()) setPending(null);
+                // 用户一改字就退回自由输入；提交时仍会用固定指令再识别一次。
+                setDraftState((current) => ({ ...current, text: event.target.value, actionId: null }));
               }}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.shiftKey) {
@@ -427,15 +420,10 @@ export default function AgentWorkspace({
               type="button"
               onClick={submit}
               disabled={busy || draft.trim() === ''}
-              title={pendingReady ? '确认并执行这条动作' : '发送给智能体'}
-              className={`flex h-[42px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-4 text-sm font-semibold text-white shadow-[0_8px_20px_rgba(79,107,255,0.22)] transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${
-                pendingReady
-                  ? 'bg-gradient-to-r from-[#F59E0B] to-[#F97316]'
-                  : 'bg-gradient-to-r from-[#4F6BFF] to-[#7C5CFF]'
-              }`}
+              title="发送（回车）"
+              className="flex h-[42px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#4F6BFF] to-[#7C5CFF] px-4 text-sm font-semibold text-white shadow-[0_8px_20px_rgba(79,107,255,0.22)] transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {pendingReady ? <Zap size={15} /> : <Send size={15} />}
-              {pendingReady ? '执行' : '发送'}
+              <Send size={15} /> 发送
             </button>
           </div>
         </footer>
@@ -445,7 +433,7 @@ export default function AgentWorkspace({
         <div className="flex items-center gap-2 border-b border-[#4F6BFF]/8 px-4 py-3">
           <Zap size={14} className="text-[#F59E0B]" />
           <p className="text-sm font-semibold text-[#1F2937]">功能</p>
-          <span className="ml-auto text-[10px] text-[#9CA3AF]">点一下填入对话框</span>
+          <span className="ml-auto text-[10px] text-[#9CA3AF]">点一下填入，回车执行</span>
         </div>
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
           {AGENT_GROUPS.map((group) => (
@@ -485,7 +473,7 @@ export default function AgentWorkspace({
           ))}
         </div>
         <p className="border-t border-[#4F6BFF]/8 px-4 py-2.5 text-[10.5px] leading-4 text-[#9CA3AF]">
-          点按钮只会把提示词填进对话框；执行前会再要你确认一次，不会仅凭一句话就删改数据。
+          点按钮只把指令填进对话框；回车执行，不会仅凭一句话就删改数据。
         </p>
       </aside>
     </div>

@@ -6,6 +6,7 @@ import {
   actionUnavailableReason,
   buildInstantAnswer,
   findAgentAction,
+  resolveAgentIntent,
   type AgentContext
 } from '../../apps/desktop/src/services/agentActions';
 
@@ -93,6 +94,21 @@ describe('智能体功能栏', () => {
 
     const found = buildInstantAnswer(findAgentAction('batch-dir')!, context);
     expect(found.text).toContain('4 个导出目录');
+  });
+});
+
+describe('把输入识别成功能动作', () => {
+  it('按钮提示词原样输入时命中对应动作', () => {
+    expect(resolveAgentIntent('帮我看下已有会话的摘要。')?.id).toBe('summary');
+    expect(resolveAgentIntent('今天有哪些待办？')?.id).toBe('tasks');
+    expect(resolveAgentIntent('抓取本机微信的聊天记录。')?.id).toBe('fetch-wechat');
+  });
+
+  it('常见口语指令也命中，但普通提问不误判', () => {
+    expect(resolveAgentIntent('帮我看下摘要')?.id).toBe('summary');
+    expect(resolveAgentIntent('按人查发言')?.id).toBe('speaker');
+    expect(resolveAgentIntent('这个摘要里提到的分歧怎么处理？')).toBeUndefined();
+    expect(resolveAgentIntent('李琪骏说过什么')).toBeUndefined();
   });
 });
 
