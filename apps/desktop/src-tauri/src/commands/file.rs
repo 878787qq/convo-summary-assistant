@@ -925,8 +925,7 @@ struct PlayerSpec {
     id: &'static str,
     name: &'static str,
     hint: &'static str,
-    /// 相对于 Program Files / 盘符根目录的常见安装位置。
-    /// 只做文件系统探测，不启动 reg.exe 之类的外部进程，也不读注册表。
+    /// 相对于 Program Files / LOCALAPPDATA / 盘符根目录的常见安装位置。
     relative: &'static [&'static str],
 }
 
@@ -953,15 +952,18 @@ static PLAYER_SPECS: &[PlayerSpec] = &[
         hint: "常见于国内影音环境，支持 HEVC",
         relative: &[
             "DAUM/PotPlayer/PotPlayerMini64.exe",
+            "DAUM/PotPlayer/PotPlayerMini.exe",
             "PotPlayer/PotPlayerMini64.exe",
+            "PotPlayer/PotPlayerMini.exe",
             "Program Files/DAUM/PotPlayer/PotPlayerMini64.exe",
+            "Program Files/DAUM/PotPlayer/PotPlayerMini.exe",
         ],
     },
     PlayerSpec {
         id: "mpc-hc",
         name: "MPC-HC",
         hint: "轻量本地播放器",
-        relative: &["MPC-HC/mpc-hc64.exe"],
+        relative: &["MPC-HC/mpc-hc64.exe", "MPC-HC/mpc-hc.exe"],
     },
     PlayerSpec {
         id: "qqplayer",
@@ -969,10 +971,198 @@ static PLAYER_SPECS: &[PlayerSpec] = &[
         hint: "若本机安装可用",
         relative: &["Tencent/QQPlayer/QQPlayer.exe", "QQPlayer/QQPlayer.exe"],
     },
+    // 新增候选：常见于本地视频场景，装在非系统盘根目录时也能由盘符扫描发现。
+    PlayerSpec {
+        id: "mpv",
+        name: "mpv",
+        hint: "轻量开源播放器，支持 HEVC",
+        relative: &["mpv/mpv.exe", "Program Files/mpv/mpv.exe"],
+    },
+    PlayerSpec {
+        id: "mpc-be",
+        name: "MPC-BE",
+        hint: "MPC-HC 的继任者，支持 HEVC",
+        relative: &[
+            "MPC-BE/mpc-be64.exe",
+            "MPC-BE/mpc-be.exe",
+            "Program Files/MPC-BE/mpc-be64.exe",
+        ],
+    },
 ];
 
-fn player_candidates(spec: &PlayerSpec) -> Vec<PathBuf> {
+// 探测本机播放器用到的 Windows API。手写 FFI 而不是引新 crate：
+// 这两组 API 都在系统 DLL 里，调用点只有这里，没必要为它们增加依赖。
+#[cfg(windows)]
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegOpenKeyExW(
+        key: isize,
+        sub_key: *const u16,
+        options: u32,
+        desired: u32,
+        result: *mut isize,
+    ) -> i32;
+    fn RegQueryValueExW(
+        key: isize,
+        value_name: *const u16,
+        reserved: *mut u32,
+        value_type: *mut u32,
+        data: *mut u8,
+        data_size: *mut u32,
+    ) -> i32;
+    fn RegCloseKey(key: isize) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "shlwapi")]
+extern "system" {
+    fn AssocQueryStringW(
+        flags: u32,
+        kind: u32,
+        assoc: *const u16,
+        extra: *const u16,
+        out: *mut u16,
+        size: *mut u32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as isize;
+#[cfg(windows)]
+const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as isize;
+#[cfg(windows)]
+const KEY_READ: u32 = 0x0002_0019;
+#[cfg(windows)]
+const ASSOCSTR_EXECUTABLE: u32 = 2;
+
+/// 注册表和文件关联里常出现 `%ProgramFiles%` 这类变量，先展开再判存在。
+fn expand_common_env(value: &str) -> String {
+    let mut out = value.to_string();
+    for key in [
+        "ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA", "SystemRoot", "USERPROFILE",
+    ] {
+        if let Ok(found) = std::env::var(key) {
+            out = out
+                .replace(&format!("%{key}%"), &found)
+                .replace(&format!("%{}%", key.to_ascii_lowercase()), &found);
+        }
+    }
+    out
+}
+
+/// 从「"C:\path\vlc.exe" "%1"」这种命令行里取程序本体，丢掉参数与引号。
+fn command_exe_token(raw: &str) -> Option<String> {
+    // AssocQueryStringW / 注册表返回的是 UTF-16 字符串，转出来末尾会带 \0；
+    // 不去掉会让 Path::is_file() 把真实存在的播放器误判成不存在。
+    let text = raw.trim_matches(|value: char| value.is_whitespace() || value == '\0');
+    if text.is_empty() {
+        return None;
+    }
+    let token = if text.starts_with('"') {
+        text[1..].split('"').next().unwrap_or("")
+    } else {
+        text.split_whitespace().next().unwrap_or("")
+    };
+    let token = token.trim_matches('"').trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_string())
+    }
+}
+
+fn parse_command_exe(raw: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(command_exe_token(&expand_common_env(raw))?);
+    // 商店应用（电影和电视等）的 exe 不能直接用 Command 启动，会静默失败；
+    // 这类关联交给「让 Windows 选择其他应用」兜底，别在列表里放点了没反应的项。
+    if path.to_string_lossy().to_ascii_lowercase().contains(r"\windowsapps\") {
+        return None;
+    }
+    if path.is_absolute() && path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+/// 查 App Paths 注册表：装在任意目录（例如 D:\Apps\VLC\vlc.exe）的播放器靠它发现。
+#[cfg(windows)]
+fn registry_player_paths(spec: &PlayerSpec) -> Vec<PathBuf> {
     let mut out = Vec::new();
+    let names: Vec<String> = spec
+        .relative
+        .iter()
+        .filter_map(|relative| Path::new(relative).file_name()?.to_str())
+        .map(str::to_string)
+        .collect();
+    for name in names {
+        for (hive, sub_key) in [
+            (
+                HKEY_CURRENT_USER,
+                format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}"),
+            ),
+            (
+                HKEY_LOCAL_MACHINE,
+                format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}"),
+            ),
+            (
+                HKEY_LOCAL_MACHINE,
+                format!(r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{name}"),
+            ),
+        ] {
+            let sub_key = wide(&sub_key);
+            let mut handle: isize = 0;
+            if unsafe { RegOpenKeyExW(hive, sub_key.as_ptr(), 0, KEY_READ, &mut handle) } != 0 {
+                continue;
+            }
+            // 值为 REG_SZ / REG_EXPAND_SZ，先问长度再读，避免缓冲区越界。
+            let mut bytes: u32 = 0;
+            unsafe {
+                RegQueryValueExW(
+                    handle,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut bytes,
+                );
+            }
+            if bytes > 0 && bytes < 8192 {
+                let mut buffer = vec![0u16; bytes as usize / 2 + 4];
+                let mut length = (buffer.len() * 2) as u32;
+                let ok = unsafe {
+                    RegQueryValueExW(
+                        handle,
+                        std::ptr::null(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        buffer.as_mut_ptr() as *mut u8,
+                        &mut length,
+                    )
+                };
+                if ok == 0 {
+                    let raw = String::from_utf16_lossy(&buffer[..length as usize / 2]);
+                    if let Some(path) = parse_command_exe(&raw) {
+                        out.push(path);
+                    }
+                }
+            }
+            unsafe {
+                RegCloseKey(handle);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn registry_player_paths(_spec: &PlayerSpec) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+fn player_candidates(spec: &PlayerSpec) -> Vec<PathBuf> {
+    // 注册表路径优先：它指向用户真正安装的位置，比猜目录更准。
+    let mut out = registry_player_paths(spec);
     let roots: Vec<PathBuf> = [
         std::env::var_os("ProgramFiles"),
         std::env::var_os("ProgramFiles(x86)"),
@@ -1001,24 +1191,136 @@ fn player_candidates(spec: &PlayerSpec) -> Vec<PathBuf> {
     out
 }
 
+/// 读 .mp4 在 Windows 里设置的默认打开程序。关联失效时会返回空，
+/// 此时按原来的候选顺序展示，不会把「默认程序」这一项硬塞给用户。
+#[cfg(windows)]
+fn system_default_player() -> Option<PathBuf> {
+    let assoc = wide(".mp4");
+    let mut size: u32 = 0;
+    let hr = unsafe {
+        AssocQueryStringW(
+            0,
+            ASSOCSTR_EXECUTABLE,
+            assoc.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if hr < 0 || size == 0 || size > 4096 {
+        return None;
+    }
+    let mut buffer = vec![0u16; size as usize + 8];
+    let mut length = buffer.len() as u32;
+    let hr = unsafe {
+        AssocQueryStringW(
+            0,
+            ASSOCSTR_EXECUTABLE,
+            assoc.as_ptr(),
+            std::ptr::null(),
+            buffer.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    if hr < 0 {
+        return None;
+    }
+    parse_command_exe(&String::from_utf16_lossy(&buffer[..length as usize]))
+}
+
+#[cfg(not(windows))]
+fn system_default_player() -> Option<PathBuf> {
+    None
+}
+
+/// 默认程序是不是这份 spec 描述的程序：按 exe 文件名比对（忽略大小写）。
+fn spec_matches_path(spec: &PlayerSpec, path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    spec.relative.iter().any(|relative| {
+        Path::new(relative)
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(name))
+    })
+}
+
+/// 系统默认的那一个额外标注，排在列表第一；其它 spec 的文案原样保留。
+fn player_hint(spec: &PlayerSpec, is_default: bool) -> String {
+    if is_default {
+        format!("系统默认 · {}", spec.hint.trim_end_matches("，推荐"))
+    } else {
+        spec.hint.to_string()
+    }
+}
+
+/// 探测结果缓存：打开一次对话框会扫注册表 + 各盘符，没必要每次都重扫。
+/// 30 秒足够短，用户刚装完播放器稍等片刻即可出现。
+static PLAYER_CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<OpenWithApp>)>> =
+    std::sync::Mutex::new(None);
+const PLAYER_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn detect_open_with_apps() -> Vec<OpenWithApp> {
+    let default = system_default_player().filter(|path| path.is_file());
+    let mut result: Vec<OpenWithApp> = Vec::new();
+    for spec in PLAYER_SPECS {
+        let Some(found) = player_candidates(spec).into_iter().find(|path| path.is_file()) else {
+            continue;
+        };
+        let is_default = default.as_ref().is_some_and(|path| spec_matches_path(spec, path));
+        let app = OpenWithApp {
+            id: spec.id.to_string(),
+            name: spec.name.to_string(),
+            path: display_path(&found),
+            hint: player_hint(spec, is_default),
+        };
+        // 默认程序排第一（前端把第一项高亮成推荐），其余按声明顺序。
+        if is_default {
+            result.insert(0, app);
+        } else {
+            result.push(app);
+        }
+    }
+    // 默认程序不在已知清单里时，也列出它本身，不然「系统默认」这件事对不上。
+    if let Some(path) = default {
+        if !PLAYER_SPECS.iter().any(|spec| spec_matches_path(spec, &path)) {
+            let name = path
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or("播放器");
+            result.insert(
+                0,
+                OpenWithApp {
+                    id: "system_default_player".to_string(),
+                    name: format!("系统默认播放器（{name}）"),
+                    path: display_path(&path),
+                    hint: "Windows 为视频设置的默认程序 · 若关联已失效请改用 VLC 或让 Windows 选择".to_string(),
+                },
+            );
+        }
+    }
+    result
+}
+
 /// 列出本机真实存在的可用播放器；只返回路径，界面不暴露可任意指定的程序。
 #[tauri::command]
 pub fn list_open_with_apps() -> Vec<OpenWithApp> {
     if !cfg!(windows) {
         return Vec::new();
     }
-    PLAYER_SPECS
-        .iter()
-        .filter_map(|spec| {
-            let found = player_candidates(spec).into_iter().find(|path| path.is_file())?;
-            Some(OpenWithApp {
-                id: spec.id.to_string(),
-                name: spec.name.to_string(),
-                path: display_path(&found),
-                hint: spec.hint.to_string(),
-            })
-        })
-        .collect()
+    if let Ok(cache) = PLAYER_CACHE.lock() {
+        if let Some((at, apps)) = cache.as_ref() {
+            if at.elapsed() < PLAYER_CACHE_TTL {
+                return apps.clone();
+            }
+        }
+    }
+    let apps = detect_open_with_apps();
+    if let Ok(mut cache) = PLAYER_CACHE.lock() {
+        *cache = Some((std::time::Instant::now(), apps.clone()));
+    }
+    apps
 }
 
 /// 按当前导出根目录重新定位媒体文件。
@@ -1885,6 +2187,52 @@ mod tests {
                 assert!(is_export_root_or_ancestor(&root));
             }
         }
+    }
+
+    #[test]
+    fn command_exe_token_strips_arguments_and_quotes() {
+        assert_eq!(
+            command_exe_token(r#""C:\Program Files\VideoLAN\VLC\vlc.exe" "%1""#),
+            Some(r"C:\Program Files\VideoLAN\VLC\vlc.exe".to_string())
+        );
+        assert_eq!(
+            command_exe_token(r"D:\Apps\mpv\mpv.exe file.mp4"),
+            Some(r"D:\Apps\mpv\mpv.exe".to_string())
+        );
+        assert_eq!(command_exe_token("   "), None);
+        // AssocQueryStringW 的返回值在 UTF-16→String 后末尾带 \0，必须剥掉。
+        assert_eq!(
+            command_exe_token("F:\\VLC\\vlc.exe\0"),
+            Some(r"F:\VLC\vlc.exe".to_string())
+        );
+    }
+
+    #[test]
+    fn spec_matches_path_uses_exe_name_case_insensitively() {
+        let vlc = PLAYER_SPECS.iter().find(|spec| spec.id == "vlc").unwrap();
+        assert!(spec_matches_path(vlc, Path::new(r"C:\Program Files\VideoLAN\VLC\VLC.EXE")));
+        assert!(!spec_matches_path(vlc, Path::new(r"C:\Program Files\mpv\mpv.exe")));
+        let mpv = PLAYER_SPECS.iter().find(|spec| spec.id == "mpv").unwrap();
+        assert!(spec_matches_path(mpv, Path::new(r"D:\Apps\mpv\mpv.exe")));
+    }
+
+    #[test]
+    fn default_player_hint_marks_system_default_without_duplicate_recommendation() {
+        let vlc = PLAYER_SPECS.iter().find(|spec| spec.id == "vlc").unwrap();
+        let hint = player_hint(vlc, true);
+        assert!(hint.starts_with("系统默认 · "));
+        assert!(!hint.contains("推荐"));
+        assert!(player_hint(vlc, false).contains("推荐"));
+    }
+
+    #[test]
+    fn player_specs_cover_new_candidates() {
+        let ids: Vec<&str> = PLAYER_SPECS.iter().map(|spec| spec.id).collect();
+        assert!(ids.contains(&"mpv"));
+        assert!(ids.contains(&"mpc-be"));
+        let pot = PLAYER_SPECS.iter().find(|spec| spec.id == "potplayer").unwrap();
+        assert!(pot.relative.iter().any(|path| path.contains("PotPlayerMini64.exe")));
+        assert!(pot.relative.iter().any(|path| path.contains("PotPlayerMini.exe")));
     }
 
     #[test]
