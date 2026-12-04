@@ -20,6 +20,7 @@
     "tauri:dev": "pnpm --filter @convo/desktop tauri",
     "package:desktop": "node scripts/build-desktop-with-backup.mjs",
     "release:log": "node scripts/release-log.mjs",
+    "backup:live": "node scripts/backup-live-exe.mjs",
     "release:latest": "node scripts/make-latest-json.mjs",
     "archive:desktop": "node scripts/archive-desktop-build.mjs",
     "package:web": "pnpm --filter @convo/web build",
