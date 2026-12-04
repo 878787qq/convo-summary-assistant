@@ -572,6 +572,10 @@ export class StateStore {
   #loading: Promise<ChannelState> | undefined
   /** Serializes concurrent writes; the channel is event-driven and re-entrant. */
   #writeChain: Promise<void> = Promise.resolve()
+  /** Account ids seen on disk; a write that drops one of them is refused. */
+  #knownAccounts = new Set<string>()
+  /** Account ids the caller explicitly asked to drop, so their removal is allowed. */
+  #forgottenAccounts = new Set<string>()
 
   /**
    * @param file - Absolute path of the state file. Parent directories are created on demand.
@@ -598,15 +602,69 @@ export class StateStore {
   /** Load from disk once, caching the result. Only called through {@link read}. */
   async #load(): Promise<ChannelState> {
     if (this.#cache !== undefined) return this.#cache
+
+    const raw = await this.#readStateFile()
+    if (raw === undefined) {
+      // ENOENT: the one failure that really does mean "first run".
+      this.#cache = structuredClone(EMPTY_STATE)
+      return this.#cache
+    }
+
     try {
-      const parsed = JSON.parse(await readFile(this.file, 'utf-8')) as Partial<ChannelState>
-      this.#cache = normalize(parsed)
+      this.#cache = normalize(JSON.parse(raw) as Partial<ChannelState>)
     } catch {
-      // A missing file is the normal first run; a corrupt one must not be fatal,
-      // because the user can always log in again.
+      // The file exists but is not valid JSON. Keep it under another name so the
+      // credentials can still be salvaged by hand, then start empty — refusing to
+      // start would leave the user with no way to log in again.
+      await this.#quarantine()
       this.#cache = structuredClone(EMPTY_STATE)
     }
+
+    for (const accountId of Object.keys(this.#cache.accounts)) {
+      this.#knownAccounts.add(accountId)
+    }
     return this.#cache
+  }
+
+  /**
+   * Read the state file, retrying briefly.
+   *
+   * Windows hands out sharing violations whenever another process (an antivirus
+   * scan, a backup agent, the previous instance still shutting down) has the file
+   * open, and a single failure here used to be enough to hand back an empty state
+   * that then overwrote the credentials. Transient errors are therefore retried,
+   * and a persistent one is raised instead of swallowed: failing to start is
+   * recoverable, silently dropping the account is not.
+   *
+   * @returns File contents, or `undefined` when the file does not exist.
+   */
+  async #readStateFile(): Promise<string | undefined> {
+    const delays = [0, 60, 200, 500]
+    for (let attempt = 0; attempt < delays.length; attempt += 1) {
+      if (delays[attempt] > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delays[attempt]))
+      }
+      try {
+        return await readFile(this.file, 'utf-8')
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOENT') return undefined
+        if (attempt === delays.length - 1) {
+          throw new Error(`读取 ${this.file} 失败（${code ?? 'unknown'}）：为避免覆盖登录态，已中止启动`)
+        }
+      }
+    }
+    return undefined
+  }
+
+  /** Move an unparsable state file aside so a later write cannot destroy it. */
+  async #quarantine(): Promise<void> {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    try {
+      await rename(this.file, `${this.file}.corrupt-${stamp}`)
+    } catch {
+      // Best effort: the file may be locked. The write guard below still applies.
+    }
   }
 
   /**
@@ -624,6 +682,9 @@ export class StateStore {
 
   /** Drop every artifact for one account. Used when a token goes stale. */
   async forgetAccount(accountId: string): Promise<void> {
+    // Marked as deliberate: without this the write guard would read the removal of
+    // this account as the exact accident it exists to prevent.
+    this.#forgottenAccounts.add(accountId)
     await this.update((state) => {
       delete state.accounts[accountId]
       delete state.syncBufs[accountId]
@@ -636,9 +697,22 @@ export class StateStore {
         if (binding.accountId === accountId) delete state.bindings[key]
       }
     })
+    this.#forgottenAccounts.delete(accountId)
   }
 
   async #persist(state: ChannelState): Promise<void> {
+    // Last line of defence. Whatever went wrong upstream — a lock, a parse failure,
+    // a bug in a caller — a write that erases an account we have seen on disk is
+    // refused rather than committed. Removing an account is still possible, but only
+    // through forgetAccount, which declares the intent first.
+    const next = new Set(Object.keys(state.accounts))
+    const erased = [...this.#knownAccounts].filter(
+      (accountId) => !next.has(accountId) && !this.#forgottenAccounts.has(accountId),
+    )
+    if (erased.length > 0) {
+      throw new Error(`拒绝写入 state.json：这次写入会抹掉账号 ${erased.join(', ')}`)
+    }
+
     await mkdir(dirname(this.file), { recursive: true })
     const temp = `${this.file}.${process.pid}.tmp`
     // mode 0600: the file holds a bearer token that grants full bot access.
@@ -649,6 +723,7 @@ export class StateStore {
       await rm(temp, { force: true })
       throw error
     }
+    this.#knownAccounts = next
   }
 }
 
