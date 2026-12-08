@@ -9,6 +9,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(commands::wechat_export::WeChatExportState::default())
         .manage(commands::wechat_bridge::WechatBridgeState::default())
+        .manage(commands::sidecar::AsrState::default())
         .invoke_handler(tauri::generate_handler![
             commands::file::read_text_file,
             commands::file::read_export_bundle,
@@ -37,6 +38,9 @@ pub fn run() {
             commands::sidecar::run_asr,
             commands::sidecar::asr_environment,
             commands::sidecar::asr_prepare_model,
+            commands::sidecar::asr_prepare_audio,
+            commands::sidecar::asr_cancel,
+            commands::sidecar::asr_clean_temp,
             commands::wechat_export::wechat_export_environment,
             commands::wechat_export::wechat_export_prepare,
             commands::wechat_export::wechat_export_accounts,

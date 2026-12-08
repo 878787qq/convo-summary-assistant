@@ -9,16 +9,17 @@
 
 用户的主要录音场景在手机上：面谈、会议、课堂、通话（免提）、随手备忘。桌面端不开发移动客户端，因此需要一个低成本、合规的通道，把手机录的音交给桌面端做转写和摘要。
 
-### 1.2 现状（三处都是占位或未接通）
+### 1.2 现状（P0/P1 已完成，P2 待定）
 
-| 组件 | 现状 | 缺口 |
-| --- | --- | --- |
-| `sidecars/asr/transcribe.py` | 有 faster-whisper 真实实现，但模型不可用时输出 mock 段 | 模型未随包、未做可用性检测、无进度/取消 |
-| `apps/desktop/src-tauri/src/commands/sidecar.rs` 的 `run_asr` | 直接返回 `status: queued` 和一条占位文本 | **完全没有调用 Python sidecar** |
-| `bridge/bridge.mjs` | 支持文本、图片收发 | 不接收语音消息 |
-| 微信导出 | SILK 语音原样导出、明确标注「不转码」 | 无法进入转写流程 |
+| 组件 | 当前状态 |
+| --- | --- |
+| `sidecars/asr/transcribe.py` | P0 起真实调用 faster-whisper，模型/依赖缺失明确报错，不再 mock；P1 起输出 stderr 进度并做启发式说话人分段 |
+| `apps/desktop/src-tauri/src/commands/sidecar.rs` | P0 起 `run_asr` 真正调用 sidecar；P1 起增加 ffmpeg 预处理、取消、进度事件、缓存清理 |
+| 桌面导入页 | P1 起「录音文件转写」面板：路径输入、合规勾选、进度条、取消、说话人校对、导入为会话 |
+| `bridge/bridge.mjs` | 支持文本、图片、入站文件旁路；**语音消息仍未接**（P2） |
+| 微信导出 | SILK 语音原样导出；随包 ffmpeg 无 SILK 解码器，需先转成通用格式（见 3.5） |
 
-所以「手机录音 → 转写 → 摘要」链路目前**端到端不通**，首要任务不是设计新通道，而是把已有的本地 ASR 真正跑起来。
+「手机录音 → 转写 → 摘要」链路在 P1 已端到端打通（限制见 3.5 的格式边界）。
 
 ## 2. 输入通道：手机录音怎么进桌面
 
@@ -35,7 +36,7 @@
 
 ### 2.2 推荐的默认体验
 
-P0 阶段不引入任何新入口：用户把手机录音文件放到电脑上，在桌面端现有的「选择文件」或「录音文件导入」里选中即可。界面在转写前显示：
+P1 起在导入页提供「录音文件转写」面板：用户把手机录音文件放到电脑上，粘贴完整路径即可。界面在转写前显示：
 
 - 文件名、大小、时长、格式；
 - 「仅在本机处理，不上传」的处理位置说明；
@@ -50,7 +51,7 @@ P0 阶段不引入任何新入口：用户把手机录音文件放到电脑上�
 
 ```
 手机录音文件
-  → 格式探测（白名单：m4a/mp3/wav/ogg/flac/opus/silk）
+  → 格式探测（白名单：m4a/mp3/wav/ogg/flac/opus/amr/wma；SILK 见 3.5）
   → ffmpeg 本机预处理（统一 16 kHz、单声道、16-bit PCM WAV）
   → VAD 分段（faster-whisper 自带 vad_filter）
   → faster-whisper 本地转写（CPU int8）
@@ -72,9 +73,9 @@ P0 阶段不引入任何新入口：用户把手机录音文件放到电脑上�
 | 真实会议（含专名） | 所有模型错误率涨约 5 倍，热词表比换模型更有效 | turbo 11% / medium 9% / small 15%；FunASR 原生支持热词，Whisper 只能靠 `initial_prompt` |
 | 本机硬件 | RTX 3050 Laptop 4GB + i5-11260H + 15.7GB | turbo INT8 约 1.5GB 显存可跑；SenseVoice 0.25–0.45GB；Qwen3-ASR 1.7B 峰值约 3.9GB，**临界，不建议** |
 
-**因此 P0 的默认选择**：faster-whisper **large-v3-turbo + INT8**（`device=auto`）。它在 4GB 显卡上有余量、99 语种、生态成熟；中文弱点在 P1 通过 FunASR/SenseVoice 双引擎 + 热词表补，而不是现在换成跑不动的 Qwen3-ASR。
+**默认选择**：faster-whisper **large-v3-turbo + INT8**，默认 `device=cpu`。实测 `device=auto` 在本机检测到 RTX 3050 后会走 CUDA，但 pip 包不含 cublas/cudnn，缺 DLL 直接失败；所以默认走零外部依赖的 CPU，需要 GPU 的用户装好运行库后用 `CONVO_ASR_DEVICE=cuda` 显式开启。它在 4GB 显卡上仍有余量、99 语种、生态成熟；中文弱点留待后续 FunASR/SenseVoice 双引擎 + 热词表补，而不是换成跑不动的 Qwen3-ASR。
 
-- 引擎：faster-whisper，INT8 `device=auto`，复用 `sidecars/asr/transcribe.py`。
+- 引擎：faster-whisper，INT8、默认 CPU，复用 `sidecars/asr/transcribe.py`。
 - 默认模型：`large-v3-turbo`（约 1.6 GB）。P0 只提供这一种，避免配置面过多。
 - 模型分发：**不随安装包内置**。安装包已 66 MB，再塞模型会让下载体积失控。首次使用时用户主动触发下载到 `%LOCALAPPDATA%/Convo Insight/asr/models/`，下载前显示体积与来源；也支持手动放置模型后离线使用。
 - 模型目录可换盘：Rust 与 Python 都认 `CONVO_ASR_MODEL_DIR` 环境变量，指向自定义目录后两边一致。C 盘紧张时（实测只剩 634 MB 时 1.6 GB 模型下载必失败）把模型放到 D 盘即可，无需改代码。
@@ -84,26 +85,30 @@ P0 阶段不引入任何新入口：用户把手机录音文件放到电脑上�
 
 ### 3.3 长音频、进度与取消
 
-- 超过 5 分钟的音频按 VAD 分段处理，每段一个进度事件。
-- Rust 侧以子进程方式启动 Python sidecar，保存子进程句柄，支持暂停 / 取消 / 失败重试（与现有任务队列一致）。
+**P1 已实现**：
+
+- 超过 5 分钟的长音频按 VAD 分段处理，每产出一段，Python 就往 stderr 写一行 `{"type":"progress",...}`，Rust 解析后转成 `asr-progress` 事件推给前端，界面显示百分比 / 时间 / 取消按钮。
+- Rust 用 `Arc<Mutex<Child>>` + `AtomicBool` 保存子进程句柄（与微信导出一致），`asr_cancel` 可随时 kill 子进程；stdout / stderr 各由独立线程读到 EOF，避免片段很多时管道写满死锁。
 - 单文件限制：默认 2 小时、500 MB；超限明确拒绝并说明原因。
-- 转写临时文件写在 `%LOCALAPPDATA%/Convo Insight/asr/tmp/`，处理完成或取消后清理；原始录音文件绝不删除。
+- 预处理缓存写在 `%LOCALAPPDATA%/Convo Insight/asr/staging/`，按「源路径 + 修改时间」哈希复用；`asr_clean_temp` 一键清理，取消时自动删除本次缓存。**原始录音文件绝不删除。**
+- 缓存目录可用 `CONVO_ASR_STAGING` 环境变量改到其它盘（C 盘空间紧张时有用）。
 
 ### 3.4 说话人区分的边界
 
-现有 `transcribe.py` 把片段轮流标成「说话人 1 / 说话人 2」，这只是占位。**不要把它宣传为说话人识别**。
+P1 已把假的轮流标注换成**基于停顿的启发式分段**（`assign_speakers`）：相邻片段间隔超过 `--speaker-gap`（默认 1.5 秒）就切一个新发言轮次，轮次交替标 A/B/C/D；每段都带 `speakerSource: "heuristic-pause"` 和 `turnId`。界面可以直接把 A/B 改成真实姓名，再「导入为会话」。**不要把它宣传为说话人识别**——单声道音频没有声纹信息，这只是按停顿猜「换人」。
 
-- P0/P1 阶段提供的是**基于停顿和音频特征的启发式分段**，标签为「片段 A/B/C」，用户可手动改成真实姓名。
-- 真实的说话人识别（diarization）pyannote 需要 Hugging Face 授权令牌，工程成本高；P1 若要做，优先用 FunASR 自带的 CAM++ 说话人分离，绕开授权坑。
-- 摘要里的「承诺」「待办」引用说话人时，以用户校对后的标签为准；未校对的片段不生成带姓名的承诺。
+- 未校对的标签（A/B/C/D）不应当被摘要当成姓名写入「承诺」「待办」；以用户校对后的文本为准。
+- 真实的说话人识别（diarization）pyannote 需要 Hugging Face 授权令牌，工程成本高；若后续要做，优先用 FunASR 自带的 CAM++ 说话人分离，绕开授权坑。
+- 纯逻辑自测：`python sidecars/asr/test_transcribe.py`（不依赖模型，覆盖分段、进度、缓存判定）。
 
-### 3.5 微信 SILK 语音
+### 3.5 微信 SILK 语音（实测限制，已调整口径）
 
-微信导出的语音是 SILK 容器，当前明确标注「不转码」。接入方式：
+**2026-12-08 实测**：项目随包 ffmpeg 9.0.2 *不含 SILK 解码器*（`ffmpeg -decoders | grep silk` 为空）。所以原先「用随包 ffmpeg 把 SILK 转 WAV」的方案不成立，P1 不做 SILK 自动转码。
 
-- 用随包 ffmpeg 在本机把 SILK 转成 16 kHz WAV，失败则保留原文件并如实标注，绝不猜测内容。
-- 转码只在本机临时目录进行，不联网、不上传。
-- 转写结果写回会话时间轴，和文本消息一起进入摘要，但保留 `[语音]` 来源标记与原文件引用。
+- `asr_prepare_audio` 对 `.silk` 明确返回 `ASR_FORMAT_UNSUPPORTED`，提示用户先转成 mp3/m4a/wav；绝不把失败伪装成转写成功。
+- 随包 ffmpeg **支持** mp3 / m4a(AAC) / wav / flac / ogg / opus / webm / amr / wma，这些格式可正常预处理为 16 kHz 单声道 WAV。
+- 如果以后确实要自动接 SILK，需另加 SILK 解码库（如 silk-v3-decoder）并单独验证，不复用现有 ffmpeg。
+- 转码只在本机 staging 目录进行，不联网、不上传；原始语音文件绝不删除。
 
 ## 4. 微信桥接助手里的语音消息（P2）
 
@@ -136,13 +141,13 @@ P0 阶段不引入任何新入口：用户把手机录音文件放到电脑上�
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
 | **P0 打通链路**（已完成） | `run_asr` 已真正调用 Python sidecar；mock 已删除，缺失明确报错；新增 `asr_environment` 状态查询与 `asr_prepare_model` 用户主动下载；默认 large-v3-turbo INT8 | 放一段真实录音得到真实文字；模型缺失返回错误码而非占位文字（Rust 4 项单测 + sidecar 实测） |
-| **P1 体验与格式** | ffmpeg 预处理、SILK 转码、长音频分段、进度/取消/重试、用户校对与说话人标注 | 1 小时音频可完成；取消后无残留临时文件；微信语音可转写 |
+| **P1 体验与格式**（已完成） | 随包 ffmpeg 统一预处理、进度事件与取消、启发式说话人分段与校对、导入为会话、缓存清理 | mp3/m4a/wav/flac/ogg/amr 端到端转写；取消后清理本次缓存；说话人可改姓名；SILK 明确拒绝而非假装成功（见 3.5） |
 | **P2 桥接语音** | 验证平台可行性后，接入助手语音消息 | 手机发语音给助手，收到一条合并后的转写结果；不越界读群聊 |
 | **P3 局域网录入（可选）** | 桌面端临时上传页，一次性令牌、只监听局域网 | 手机浏览器可上传，公网不可达，服务用完即关 |
 
 ## 7. 主要风险
 
-- **模型体积与下载**：small 约 460 MB，首次使用体验受影响；需要清晰的下载进度与取消。
+- **模型体积与下载**：large-v3-turbo 约 1.6 GB，首次使用体验受影响；国内需 HF 镜像，C 盘空间紧张时用 `CONVO_ASR_MODEL_DIR` 换盘。下载由用户主动触发，不自动联网。
 - **CPU 速度**：纯 CPU int8 转写 1 小时音频可能需要数十分钟，必须给进度和后台任务能力，不能卡 UI。
 - **说话人标签准确性**：启发式分段只能做辅助，不能冒充身份识别，界面文案要如实。
 - **微信桥接协议限制**：语音消息能力未经验证；若不支持，P2 直接取消，不影响 P0/P1。

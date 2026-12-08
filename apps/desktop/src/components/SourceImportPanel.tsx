@@ -23,6 +23,7 @@ import {
   type ExportDirectoryInfo
 } from '../services/importBundle';
 import { isDesktopRuntime } from '../services/wechatExport';
+import AudioTranscribePanel from './AudioTranscribePanel';
 
 interface SourceImportPanelProps {
   onImport: (payload: ImportPayload) => void;
@@ -202,8 +203,8 @@ export default function SourceImportPanel({ onImport, onBatchImport, defaultDire
             <FileAudio size={18} />
           </span>
           <div>
-            <p className="text-sm font-medium text-[#1F2937]">手机采集</p>
-            <p className="text-xs text-[#9CA3AF]">录音经加密同步后在此处理</p>
+            <p className="text-sm font-medium text-[#1F2937]">手机录音</p>
+            <p className="text-xs text-[#9CA3AF]">在下方粘贴录音路径，本机转写为文字</p>
           </div>
         </div>
       </div>
@@ -390,6 +391,8 @@ export default function SourceImportPanel({ onImport, onBatchImport, defaultDire
           <FileText size={13} /> 不会自动发送或外传
         </span>
       </div>
+
+      {desktop && <AudioTranscribePanel onImport={onImport} />}
     </section>
   );
 }

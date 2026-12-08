@@ -4,22 +4,52 @@
 //! 把 stdout 的 JSON 原样解析后交给上层；依赖缺失 / 模型缺失必须携带
 //! 明确错误码返回，绝不伪造转写结果。
 //!
+//! P1 起增加：
+//! - 用随包 ffmpeg 把任意常见音频预处理为 16 kHz 单声道 PCM WAV；
+//! - 子进程可取消，进度经 `asr-progress` 事件推给前端；
+//! - stdout/stderr 分别由独立线程读取，避免管道写满造成死锁。
+//!
 //! 安全边界：音频只在本地处理；默认禁止 sidecar 联网下载模型，
 //! 下载只能由用户主动调用 `asr_prepare_model` 触发。
 
 use serde_json::{json, Value};
 use std::{
+    collections::hash_map::DefaultHasher,
     fs,
+    hash::{Hash, Hasher},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 const APP_FOLDER: &str = "Convo Insight";
 const ASR_FOLDER: &str = "asr";
 const DEFAULT_MODEL: &str = "large-v3-turbo";
+/// 前端监听的进度事件名。
+pub const ASR_PROGRESS_EVENT: &str = "asr-progress";
+const MAX_AUDIO_BYTES: u64 = 500 * 1024 * 1024;
+const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(7200);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Default)]
+struct AsrLock {
+    active: Mutex<Option<(String, Arc<Mutex<Child>>)>>,
+    cancelled: AtomicBool,
+    staging: Mutex<Option<PathBuf>>,
+}
+
+#[derive(Default)]
+pub struct AsrState {
+    inner: Arc<AsrLock>,
+}
 
 fn base_dir() -> Result<PathBuf, String> {
     let local = std::env::var_os("LOCALAPPDATA")
@@ -34,6 +64,13 @@ fn model_dir() -> Result<PathBuf, String> {
         return Ok(PathBuf::from(overridden));
     }
     Ok(base_dir()?.join("models"))
+}
+
+fn staging_dir() -> Result<PathBuf, String> {
+    if let Ok(overridden) = std::env::var("CONVO_ASR_STAGING") {
+        return Ok(PathBuf::from(overridden));
+    }
+    Ok(base_dir()?.join("staging"))
 }
 
 /// 兼容开发态与打包态；也可通过环境变量显式指定（仅开发用）。
@@ -60,6 +97,51 @@ fn sidecar_script(app: &AppHandle) -> Result<PathBuf, String> {
         }
     }
     Err("ASR_SIDECAR_MISSING: 未找到 transcribe.py".into())
+}
+
+/// 随包 ffmpeg：微信导出模块已经带了一份，ASR 直接复用，不额外打包。
+fn ffmpeg_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(overridden) = std::env::var("CONVO_FFMPEG_PATH") {
+        candidates.push(PathBuf::from(overridden));
+    }
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        let bundled = resource_dir
+            .join("wechat-export")
+            .join("core")
+            .join("bin");
+        candidates.push(bundled.join("ffmpeg.exe"));
+        candidates.push(bundled.join("ffmpeg"));
+    }
+    // 开发态：从 src-tauri 目录逐级向上找资源目录。
+    if let Ok(mut current) = std::env::current_dir() {
+        for _ in 0..6 {
+            candidates.push(
+                current
+                    .join("resources")
+                    .join("wechat-export")
+                    .join("core")
+                    .join("bin")
+                    .join("ffmpeg.exe"),
+            );
+            if !current.pop() {
+                break;
+            }
+        }
+    }
+    #[cfg(windows)]
+    if let Ok(output) = Command::new("where").arg("ffmpeg.exe").output() {
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let candidate = PathBuf::from(line.trim());
+            if candidate.is_file() {
+                candidates.push(candidate);
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(|| "ASR_FFMPEG_MISSING: 未找到随包 ffmpeg".into())
 }
 
 fn python_candidates(app: &AppHandle) -> Vec<PathBuf> {
@@ -170,32 +252,161 @@ fn run_sidecar(app: &AppHandle, args: &[String]) -> Result<Value, String> {
     parse_sidecar_output(&String::from_utf8_lossy(&output.stdout))
 }
 
+fn emit_progress(
+    app: &AppHandle,
+    task_id: &str,
+    phase: &str,
+    percent: f64,
+    processed: f64,
+    total: f64,
+    message: &str,
+) {
+    let _ = app.emit(
+        ASR_PROGRESS_EVENT,
+        json!({
+            "taskId": task_id,
+            "phase": phase,
+            "percent": percent,
+            "processed": processed,
+            "total": total,
+            "message": message,
+        }),
+    );
+}
+
+/// 扩展名白名单。SILK 单独拒绝：随包 ffmpeg 9.0 不含 silk 解码器，
+/// 含糊地交给 ffmpeg 只会产出「无效数据」错误，不如明确告诉用户。
+fn check_audio_extension(name: &str) -> Result<String, String> {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext == "silk" {
+        return Err("ASR_FORMAT_UNSUPPORTED: 随包 ffmpeg 不支持微信 SILK 语音。请先用微信导出为 mp3/m4a/wav，或转成通用格式后重试。".into());
+    }
+    const ALLOWED: &[&str] = &[
+        "wav", "mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "webm", "mp4", "amr", "wma",
+    ];
+    if !ALLOWED.contains(&ext.as_str()) {
+        return Err(format!(
+            "ASR_FORMAT_UNSUPPORTED: 不支持的音频格式 .{}。可用：{}",
+            ext,
+            ALLOWED.join(" / ")
+        ));
+    }
+    Ok(ext)
+}
+
+/// 从标准 WAV 的 fmt/data chunk 读取时长；不依赖 ffprobe。
+fn wav_duration(path: &Path) -> f64 {
+    let data = match fs::read(path) {
+        Ok(value) => value,
+        Err(_) => return 0.0,
+    };
+    if data.len() < 12 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
+        return 0.0;
+    }
+    let mut pos = 12usize;
+    let mut byte_rate = 32_000.0; // 16 kHz × 单声道 × 16 bit 的默认值
+    while pos + 8 <= data.len() {
+        let id = &data[pos..pos + 4];
+        let size = u32::from_le_bytes([
+            data[pos + 4],
+            data[pos + 5],
+            data[pos + 6],
+            data[pos + 7],
+        ]) as usize;
+        if id == b"fmt " && pos + 8 + 16 <= data.len() {
+            let offset = pos + 8;
+            byte_rate = u32::from_le_bytes([
+                data[offset + 8],
+                data[offset + 9],
+                data[offset + 10],
+                data[offset + 11],
+            ]) as f64;
+        }
+        if id == b"data" {
+            return if byte_rate > 0.0 {
+                size as f64 / byte_rate
+            } else {
+                0.0
+            };
+        }
+        let next = pos + 8 + size + (size % 2);
+        if next <= pos {
+            break;
+        }
+        pos = next;
+    }
+    0.0
+}
+
+fn parse_progress_line(line: &str) -> Option<(f64, f64, f64, String)> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if value.get("type").and_then(Value::as_str) != Some("progress") {
+        return None;
+    }
+    Some((
+        value.get("percent").and_then(Value::as_f64).unwrap_or(0.0),
+        value.get("processed").and_then(Value::as_f64).unwrap_or(0.0),
+        value.get("total").and_then(Value::as_f64).unwrap_or(0.0),
+        value
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("正在转写")
+            .to_string(),
+    ))
+}
+
+fn cleanup_staging(state: &AsrState) {
+    let target = state
+        .inner
+        .staging
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    if let Some(path) = target {
+        let _ = fs::remove_file(path);
+    }
+}
+
 #[tauri::command]
 pub fn asr_environment(app: AppHandle) -> Result<Value, String> {
     let python = resolve_python(&app)?;
     let script = sidecar_script(&app)?;
     let models = model_dir()?;
+    let ffmpeg = ffmpeg_path(&app).ok();
     let deps = new_command(&python)
         .args(["-c", "import faster_whisper"])
         .output()
         .map(|out| out.status.success())
         .unwrap_or(false);
     let mut check = new_command(&python);
-    check.arg(&script).arg("--prepare-only").arg("--model").arg(DEFAULT_MODEL)
-        .arg("--model-dir").arg(&models);
+    check
+        .arg(&script)
+        .arg("--prepare-only")
+        .arg("--model")
+        .arg(DEFAULT_MODEL)
+        .arg("--model-dir")
+        .arg(&models);
     let model_ready = check
         .output()
-        .map(|out| out.status.success()
-            && parse_sidecar_output(&String::from_utf8_lossy(&out.stdout)).is_ok())
+        .map(|out| {
+            out.status.success()
+                && parse_sidecar_output(&String::from_utf8_lossy(&out.stdout)).is_ok()
+        })
         .unwrap_or(false);
     Ok(json!({
         "python": python.to_string_lossy(),
         "script": script.to_string_lossy(),
+        "ffmpeg": ffmpeg.as_ref().map(|p| p.to_string_lossy()).unwrap_or_default(),
         "model": DEFAULT_MODEL,
         "modelDir": models.to_string_lossy(),
         "depsReady": deps,
+        "ffmpegReady": ffmpeg.is_some(),
         "modelReady": model_ready,
-        "ready": deps && model_ready
+        "ready": deps && model_ready && ffmpeg.is_some()
     }))
 }
 
@@ -221,32 +432,283 @@ pub fn asr_prepare_model(app: AppHandle, model: Option<String>) -> Result<Value,
     }))
 }
 
+/// 把任意常见音频统一转成 16 kHz 单声道 PCM WAV，写入 staging 供转写使用。
+/// 同一源文件 + 修改时间命中缓存时直接复用，避免重复转码。
 #[tauri::command]
-pub fn run_asr(app: AppHandle, audio_path: String, model: Option<String>) -> Result<Value, String> {
+pub fn asr_prepare_audio(app: AppHandle, path: String) -> Result<Value, String> {
+    let source = PathBuf::from(&path);
+    if !source.is_file() {
+        return Err(format!("ASR_AUDIO_MISSING: 音频文件不存在：{}", path));
+    }
+    let source_bytes = fs::metadata(&source)
+        .map_err(|error| format!("ASR_AUDIO_METADATA_FAILED: {:?}", error.kind()))?
+        .len();
+    if source_bytes > MAX_AUDIO_BYTES {
+        return Err(format!(
+            "ASR_AUDIO_TOO_LARGE: 文件 {:.0} MB 超过 500 MB 上限",
+            source_bytes as f64 / 1024.0 / 1024.0
+        ));
+    }
+    check_audio_extension(&path)?;
+
+    let directory = staging_dir()?;
+    fs::create_dir_all(&directory)
+        .map_err(|error| format!("ASR_STAGING_MKDIR_FAILED: {:?}", error.kind()))?;
+    let modified = fs::metadata(&source)
+        .and_then(|meta| meta.modified())
+        .map(|time| time.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs())
+        .unwrap_or(0);
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    modified.hash(&mut hasher);
+    let destination = directory.join(format!("{:016x}.wav", hasher.finish()));
+
+    let reused = destination.is_file() && fs::metadata(&destination).map(|m| m.len() > 44).unwrap_or(false);
+    if !reused {
+        let ffmpeg = ffmpeg_path(&app)?;
+        let output = new_command(&ffmpeg)
+            .arg("-y")
+            .arg("-nostdin")
+            .arg("-i")
+            .arg(&source)
+            .args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
+            .arg(&destination)
+            .output()
+            .map_err(|error| format!("ASR_PREPARE_SPAWN_FAILED: {:?}", error.kind()))?;
+        if !output.status.success() {
+            let _ = fs::remove_file(&destination);
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let tail = stderr.lines().rev().take(3).collect::<Vec<_>>().join(" | ");
+            return Err(format!("ASR_PREPARE_FAILED: {}", tail));
+        }
+    }
+    let duration = wav_duration(&destination);
+    if duration <= 0.0 {
+        let _ = fs::remove_file(&destination);
+        return Err("ASR_PREPARE_FAILED: 预处理结果没有有效音频数据".into());
+    }
+    Ok(json!({
+        "status": "ok",
+        "path": destination.to_string_lossy(),
+        "durationSec": duration,
+        "reused": reused,
+        "sourceBytes": source_bytes,
+    }))
+}
+
+#[tauri::command]
+pub fn run_asr(
+    app: AppHandle,
+    state: State<'_, AsrState>,
+    audio_path: String,
+    model: Option<String>,
+    language: Option<String>,
+) -> Result<Value, String> {
     if !Path::new(&audio_path).is_file() {
         return Err(format!("ASR_AUDIO_MISSING: 音频文件不存在：{}", audio_path));
     }
+    if state
+        .inner
+        .active
+        .lock()
+        .map_err(|_| "ASR_LOCK_POISONED".to_string())?
+        .is_some()
+    {
+        return Err("ASR_BUSY: 已有转写任务在运行，请先等待或取消".into());
+    }
+    state.inner.cancelled.store(false, Ordering::SeqCst);
+
+    let staging = staging_dir().ok();
+    let in_staging = staging
+        .as_ref()
+        .map(|dir| Path::new(&audio_path).parent() == Some(dir.as_path()))
+        .unwrap_or(false);
+    {
+        let mut guard = state
+            .inner
+            .staging
+            .lock()
+            .map_err(|_| "ASR_LOCK_POISONED".to_string())?;
+        *guard = if in_staging {
+            Some(PathBuf::from(&audio_path))
+        } else {
+            None
+        };
+    }
+
+    let task_id = format!(
+        "{}-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+        std::process::id()
+    );
+    let python = resolve_python(&app)?;
+    let script = sidecar_script(&app)?;
     let models = model_dir()?;
     let name = model.unwrap_or_else(|| DEFAULT_MODEL.into());
-    let args = vec![
-        audio_path,
+    let mut args = vec![
+        audio_path.clone(),
         "--model".into(),
         name.clone(),
         "--model-dir".into(),
         models.to_string_lossy().into_owned(),
     ];
-    let value = run_sidecar(&app, &args)?;
+    if let Some(language) = language.filter(|value| !value.trim().is_empty()) {
+        args.push("--language".into());
+        args.push(language);
+    }
+
+    emit_progress(&app, &task_id, "preparing", 0.0, 0.0, 0.0, "正在准备本地模型");
+    let mut command = new_command(&python);
+    command.arg(&script).args(&args);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("ASR_SPAWN_FAILED: {:?}", error.kind()))?;
+    let stdout = child.stdout.take().ok_or("ASR_STDOUT_PIPE")?;
+    let stderr = child.stderr.take().ok_or("ASR_STDERR_PIPE")?;
+    let shared = Arc::new(Mutex::new(child));
+    {
+        let mut active = state
+            .inner
+            .active
+            .lock()
+            .map_err(|_| "ASR_LOCK_POISONED".to_string())?;
+        *active = Some((task_id.clone(), shared.clone()));
+    }
+
+    // stdout 与 stderr 各由独立线程读到 EOF：单行 JSON 在片段很多时会超过
+    // 管道缓冲区，若等进程退出后再读，子进程会写满管道永久阻塞。
+    let stdout_handle = thread::spawn(move || {
+        let mut text = String::new();
+        let _ = BufReader::new(stdout).read_to_string(&mut text);
+        text
+    });
+    let progress_app = app.clone();
+    let progress_task = task_id.clone();
+    let stderr_handle = thread::spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            let Ok(line) = line else { break };
+            if let Some((percent, processed, total, message)) = parse_progress_line(&line) {
+                emit_progress(
+                    &progress_app,
+                    &progress_task,
+                    "transcribing",
+                    percent,
+                    processed,
+                    total,
+                    &message,
+                );
+            }
+        }
+    });
+
+    let deadline = Instant::now() + TRANSCRIBE_TIMEOUT;
+    let (cancelled, timed_out, code) = loop {
+        if state.inner.cancelled.load(Ordering::SeqCst) {
+            if let Ok(mut guard) = shared.lock() {
+                let _ = guard.kill();
+            }
+            break (true, false, -1);
+        }
+        if let Ok(mut guard) = shared.lock() {
+            if let Ok(Some(status)) = guard.try_wait() {
+                break (false, false, status.code().unwrap_or(-1));
+            }
+        }
+        if Instant::now() > deadline {
+            if let Ok(mut guard) = shared.lock() {
+                let _ = guard.kill();
+            }
+            break (false, true, -1);
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+
+    {
+        let mut active = state
+            .inner
+            .active
+            .lock()
+            .map_err(|_| "ASR_LOCK_POISONED".to_string())?;
+        *active = None;
+    }
+    let stdout_text = stdout_handle.join().unwrap_or_default();
+    let _ = stderr_handle.join();
+
+    if cancelled {
+        cleanup_staging(&state);
+        emit_progress(&app, &task_id, "cancelled", 0.0, 0.0, 0.0, "已取消");
+        return Err("ASR_CANCELLED: 转写已取消".into());
+    }
+    if timed_out {
+        return Err("ASR_TIMEOUT: 转写超过 2 小时上限".into());
+    }
+    if code != 0 {
+        return Err(format!("ASR_PROCESS_FAILED: 退出码 {}", code));
+    }
+    let value = parse_sidecar_output(&stdout_text)?;
+    emit_progress(&app, &task_id, "done", 100.0, 1.0, 1.0, "转写完成");
     Ok(json!({
         "status": "ok",
+        "taskId": task_id,
         "engine": value.get("engine").and_then(Value::as_str).unwrap_or("faster-whisper"),
         "model": name,
+        "durationSec": value.get("durationSec").and_then(Value::as_f64).unwrap_or(0.0),
         "segments": value.get("segments").cloned().unwrap_or_else(|| json!([]))
     }))
 }
 
+#[tauri::command]
+pub fn asr_cancel(state: State<'_, AsrState>) -> Result<Value, String> {
+    state.inner.cancelled.store(true, Ordering::SeqCst);
+    if let Some((task_id, child)) = state
+        .inner
+        .active
+        .lock()
+        .map_err(|_| "ASR_LOCK_POISONED".to_string())?
+        .as_ref()
+    {
+        if let Ok(mut guard) = child.lock() {
+            let _ = guard.kill();
+        }
+        return Ok(json!({ "status": "ok", "taskId": task_id, "cancelled": true }));
+    }
+    Ok(json!({ "status": "ok", "cancelled": false }))
+}
+
+/// 一键清理预处理缓存；原始录音文件绝不会被删除。
+#[tauri::command]
+pub fn asr_clean_temp(state: State<'_, AsrState>) -> Result<Value, String> {
+    let mut removed = 0usize;
+    if let Ok(directory) = staging_dir() {
+        if let Ok(entries) = fs::read_dir(directory) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|value| value.to_str()) == Some("wav")
+                    && fs::remove_file(&path).is_ok()
+                {
+                    removed += 1;
+                }
+            }
+        }
+    }
+    let mut guard = state
+        .inner
+        .staging
+        .lock()
+        .map_err(|_| "ASR_LOCK_POISONED".to_string())?;
+    *guard = None;
+    Ok(json!({ "status": "ok", "removed": removed }))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_sidecar_output;
+    use super::{
+        check_audio_extension, parse_progress_line, parse_sidecar_output, wav_duration,
+    };
+    use std::io::Write;
 
     #[test]
     fn parses_ok_payload() {
@@ -272,5 +734,57 @@ mod tests {
     #[test]
     fn rejects_empty_output() {
         assert!(parse_sidecar_output("  ").unwrap_err().starts_with("ASR_EMPTY_OUTPUT"));
+    }
+
+    #[test]
+    fn silk_is_rejected_explicitly() {
+        let err = check_audio_extension("voice.silk").unwrap_err();
+        assert!(err.starts_with("ASR_FORMAT_UNSUPPORTED:"));
+        assert!(err.contains("SILK"));
+    }
+
+    #[test]
+    fn common_audio_formats_allowed() {
+        for name in ["a.mp3", "b.m4a", "c.WAV", "d.amr", "e.flac", "f.ogg"] {
+            assert!(check_audio_extension(name).is_ok(), "{} should be allowed", name);
+        }
+        assert!(check_audio_extension("notes.txt").is_err());
+    }
+
+    #[test]
+    fn parses_sidecar_progress() {
+        let (percent, processed, total, message) = parse_progress_line(
+            r#"{"type":"progress","percent":42.5,"processed":8.5,"total":20,"message":"正在转写"}"#,
+        )
+        .unwrap();
+        assert_eq!(percent, 42.5);
+        assert_eq!(processed, 8.5);
+        assert_eq!(total, 20.0);
+        assert_eq!(message, "正在转写");
+        assert!(parse_progress_line(r#"{"type":"other"}"#).is_none());
+    }
+
+    #[test]
+    fn reads_duration_from_wav_header() {
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&[0u8; 4]);
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&[1u8, 0, 1, 0]);
+        bytes.extend_from_slice(&16000u32.to_le_bytes());
+        bytes.extend_from_slice(&32000u32.to_le_bytes()); // byte rate
+        bytes.extend_from_slice(&[2u8, 0, 16, 0]);
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&64000u32.to_le_bytes()); // 2 秒
+        bytes.extend_from_slice(&vec![0u8; 64000]);
+        let path = std::env::temp_dir().join(format!("asr-wav-test-{}.wav", std::process::id()));
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(&bytes).unwrap();
+        drop(file);
+        let duration = wav_duration(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!((duration - 2.0).abs() < 0.01, "duration={}", duration);
     }
 }

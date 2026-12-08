@@ -2,25 +2,44 @@
 """本地语音转写 sidecar：调用 faster-whisper 做真实转写。
 
 设计原则：绝不静默降级。模型或依赖不可用时明确返回结构化错误码，
-由上层决定如何提示用户。stdout 永远是一行 JSON。
+由上层决定如何提示用户。stdout 永远是一行 JSON；进度走 stderr 的
+JSON 行，避免污染最终结果。
+
+说话人标签是「按停顿切 turn」的启发式结果，不是身份识别，用户必须校对。
 """
 
 import argparse
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 ERROR_AUDIO_MISSING = "ASR_AUDIO_MISSING"
 ERROR_DEPENDENCY_MISSING = "ASR_DEPENDENCY_MISSING"
 ERROR_MODEL_MISSING = "ASR_MODEL_MISSING"
 ERROR_TRANSCRIBE_FAILED = "ASR_TRANSCRIBE_FAILED"
 
+DEFAULT_SPEAKER_GAP = 1.5
+SPEAKER_LABELS = ["A", "B", "C", "D"]
+
 
 def emit(status: str, segments: List[Dict[str, Any]], **extra: Any) -> None:
     payload: Dict[str, Any] = {"status": status, "segments": segments}
     payload.update(extra)
     print(json.dumps(payload, ensure_ascii=False))
+
+
+def emit_progress(processed: float, total: float, index: int) -> None:
+    """进度走 stderr，Rust 侧逐行解析后转成 asr-progress 事件。"""
+    percent = min(100.0, processed / total * 100.0) if total > 0 else 0.0
+    payload = {
+        "type": "progress",
+        "percent": round(percent, 1),
+        "processed": round(processed, 2),
+        "total": round(total, 2),
+        "message": "正在转写第 %d 段" % (index + 1),
+    }
+    print(json.dumps(payload, ensure_ascii=False), file=sys.stderr, flush=True)
 
 
 def fail(code: str, message: str) -> None:
@@ -52,11 +71,9 @@ def model_is_local(model_dir: str, model: str) -> bool:
     # turbo 属于 mobiuslabsgmbh，其余是 Systran，不能写死 owner。
     # 必须确认 model.bin 真实存在，否则下载中断留下的空 snapshots
     # 会被误判为「模型已就绪」，导致转写时空指针崩。
-    # repo 目录形如 models--<owner>--faster-whisper-<model>，
-    # owner 可能是 Systran 或 mobiuslabsgmbh，只按 model 名后缀匹配。
-    suffix = model
+    # repo 目录形如 models--<owner>--faster-whisper-<model>，只按 model 名后缀匹配。
     for entry in os.listdir(model_dir):
-        if not (entry.startswith("models--") and entry.endswith(suffix)):
+        if not (entry.startswith("models--") and entry.endswith(model)):
             continue
         snapshot = os.path.join(model_dir, entry, "snapshots")
         if not os.path.isdir(snapshot):
@@ -99,8 +116,34 @@ def ensure_model(model: str, model_dir: str, allow_download: bool) -> None:
         fail(ERROR_MODEL_MISSING, "模型下载失败：%s" % error)
 
 
+def assign_speakers(segments: List[Dict[str, Any]],
+                    gap: float = DEFAULT_SPEAKER_GAP) -> List[Dict[str, Any]]:
+    """按停顿把片段切成发言轮次，交替标注 A/B/C/D。
+
+    这是启发式分段，不是身份识别：单声道音频没有声纹信息，只能根据
+    间隔猜测「换人」。标签必须经用户校对后才有意义，所以每段都带
+    speakerSource=heuristic-pause，摘要生成时不应据此写姓名。
+    """
+    result: List[Dict[str, Any]] = []
+    turn = 0
+    previous_end: Optional[float] = None
+    for index, segment in enumerate(segments):
+        item = dict(segment)
+        start = float(item.get("start") or 0.0)
+        end = float(item.get("end") or start)
+        if previous_end is not None and (start - previous_end) > gap:
+            turn += 1
+        item["id"] = "seg_%d" % index
+        item["speaker"] = SPEAKER_LABELS[turn % len(SPEAKER_LABELS)]
+        item["speakerSource"] = "heuristic-pause"
+        item["turnId"] = "turn_%d" % turn
+        result.append(item)
+        previous_end = end
+    return result
+
+
 def real_segments(audio_path: str, model: str, model_dir: str, language: str,
-                  allow_download: bool) -> List[Dict[str, Any]]:
+                  allow_download: bool, gap: float) -> Tuple[List[Dict[str, Any]], float]:
     try:
         from faster_whisper import WhisperModel
     except Exception as error:
@@ -111,7 +154,7 @@ def real_segments(audio_path: str, model: str, model_dir: str, language: str,
 
     try:
         # 默认 CPU int8：零外部 DLL 依赖，任何机器都能跑。
-        # device=auto 在有 NVIDIA 卡时会走 CUDA，但更快-whisper 的 pip 包
+        # device=auto 在有 NVIDIA 卡时会走 CUDA，但 faster-whisper 的 pip 包
         # 不含 cublas/cudnn，缺 DLL 时转写会直接失败。需要 GPU 的用户
         # 装好 CUDA 运行库后用 CONVO_ASR_DEVICE=cuda 显式开启。
         device = os.environ.get("CONVO_ASR_DEVICE", "cpu")
@@ -134,16 +177,16 @@ def real_segments(audio_path: str, model: str, model_dir: str, language: str,
             language=language or None,
             vad_filter=True,
         )
-        segments: List[Dict[str, Any]] = []
+        total = float(getattr(info, "duration", 0.0) or 0.0)
+        raw: List[Dict[str, Any]] = []
         for index, segment in enumerate(iterator):
-            segments.append({
-                "id": "seg_%d" % index,
-                "speaker": "片段 %d" % (index % 3 + 1),
+            raw.append({
                 "text": segment.text.strip(),
                 "start": segment.start,
                 "end": segment.end,
             })
-        return segments
+            emit_progress(float(segment.end), total, index)
+        return assign_speakers(raw, gap), total
     except SystemExit:
         raise
     except Exception as error:
@@ -156,6 +199,8 @@ def main() -> None:
     parser.add_argument("--model", default="large-v3-turbo", help="模型名称或本地目录")
     parser.add_argument("--model-dir", default="", help="模型根目录")
     parser.add_argument("--language", default="", help="语言代码，留空自动检测")
+    parser.add_argument("--speaker-gap", type=float, default=DEFAULT_SPEAKER_GAP,
+                        help="超过该停顿秒数视为换人（启发式，非身份识别）")
     parser.add_argument("--allow-download", action="store_true",
                         help="允许在模型缺失时联网下载（默认禁止）")
     parser.add_argument("--prepare-only", action="store_true",
@@ -170,9 +215,12 @@ def main() -> None:
         ensure_model(args.model, model_dir, args.allow_download)
         emit("ok", [], engine="faster-whisper", model=args.model, prepared=True)
         return
-    segments = real_segments(args.audio, args.model, model_dir,
-                             args.language, args.allow_download)
-    emit("ok", segments, engine="faster-whisper", model=args.model)
+    segments, duration = real_segments(
+        args.audio, args.model, model_dir, args.language,
+        args.allow_download, args.speaker_gap,
+    )
+    emit("ok", segments, engine="faster-whisper", model=args.model,
+         durationSec=round(duration, 2), speakerMode="heuristic-pause")
 
 
 if __name__ == "__main__":
