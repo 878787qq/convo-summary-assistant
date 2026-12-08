@@ -13,17 +13,13 @@
   },
   "scripts": {
     "dev:desktop": "pnpm --filter @convo/desktop dev",
-    "dev:web": "pnpm --filter @convo/web dev",
-    "dev:mobile": "pnpm --filter @convo/mobile start",
     "build:desktop": "pnpm --filter @convo/desktop build",
-    "build:web": "pnpm --filter @convo/web build",
     "tauri:dev": "pnpm --filter @convo/desktop tauri",
     "package:desktop": "node scripts/build-desktop-with-backup.mjs",
     "release:log": "node scripts/release-log.mjs",
     "backup:live": "node scripts/backup-live-exe.mjs",
     "release:latest": "node scripts/make-latest-json.mjs",
     "archive:desktop": "node scripts/archive-desktop-build.mjs",
-    "package:web": "pnpm --filter @convo/web build",
     "test": "vitest run",
     "typecheck": "pnpm -r exec tsc --noEmit"
   },

@@ -1,17 +1,16 @@
 # Convo Summary Assistant
 
-本地优先的全平台聊天与通话内容总结助手。桌面端作为重处理枢纽，移动端只采集与查看，Web 提供轻量访问，三端共享加密知识库与模型能力。
+本地优先的聊天与通话内容总结助手。桌面端是唯一客户端，负责导入、转写、摘要、索引、问答与模型推理；手机只作为录音与文件来源，录音文件在本机导入后全部由桌面端处理。
 
 ## 架构
 
-- `apps/desktop`：Tauri 2 + Rust + React 桌面枢纽。
-- `apps/mobile`：Expo / React Native 移动采集与查看端。
-- `apps/web`：React + Vite PWA 轻量访问端。
+- `apps/desktop`：Tauri 2 + Rust + React 桌面端。
 - `packages/shared`：共享类型。
-- `packages/sync`：加密同步协议。
+- `packages/sync`：可选的端到端加密同步协议（跨机备份用）。
 - `packages/agents`：摘要、抽取、问答与本地任务工具编排。
 - `packages/rag`：切片、嵌入与混合检索。
 - `packages/ui`：共享主题与基础组件。
+- `sidecars/asr`：本地语音转写 sidecar（faster-whisper）。
 - `mcp`：零依赖的本机 MCP stdio server，与桌面软件共享任务数据。
 
 ## 前置要求
@@ -26,8 +25,6 @@
 ```bash
 pnpm install
 pnpm dev:desktop
-pnpm dev:web
-pnpm dev:mobile
 ```
 
 桌面打包：
