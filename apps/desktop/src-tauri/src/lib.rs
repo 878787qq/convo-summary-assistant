@@ -35,6 +35,8 @@ pub fn run() {
             commands::secure_store::store_secret,
             commands::secure_store::load_secret,
             commands::sidecar::run_asr,
+            commands::sidecar::asr_environment,
+            commands::sidecar::asr_prepare_model,
             commands::wechat_export::wechat_export_environment,
             commands::wechat_export::wechat_export_prepare,
             commands::wechat_export::wechat_export_accounts,

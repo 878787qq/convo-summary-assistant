@@ -63,10 +63,24 @@ P0 阶段不引入任何新入口：用户把手机录音文件放到电脑上�
 
 ### 3.2 引擎与模型
 
-- 引擎：faster-whisper，CPU `int8`，`device=auto`，复用 `sidecars/asr/transcribe.py` 的调用方式。
-- 默认模型：`small`（约 460 MB int8）。内存低于 8 GB 时建议 `base`，高于 16 GB 可用 `medium`。
-- 模型分发：**不随安装包内置**。安装包已经 66 MB，再塞模型会让下载体积失控。改为首次使用时明确提示并下载到 `%LOCALAPPDATA%/Convo Insight/asr/models/`，下载前显示体积与来源；也支持用户手动把模型放进该目录后离线使用。
-- 模型不可用时的行为必须改：当前是静默输出 mock 段，这会伪装成功。应改为**明确失败并返回错误码**（如 `ASR_MODEL_MISSING`），界面引导用户下载或放置模型，绝不把占位文本当成转写结果喂给摘要。
+**2026-12-08 选型调研结论**（公开评测数据；不同测试集口径不同，只作量级参考，不做跨表排名）：
+
+| 场景 | 结论 | 数据 |
+| --- | --- | --- |
+| 中文 | Whisper 已非最优，Qwen3-ASR / FunASR 明显领先 | 同源 617 句实测 CER：Qwen3-ASR 1.7B 4.9% < Fun-ASR Nano 5.4% < Whisper turbo 9.1%；AISHELL-2 上 Qwen3 2.71% vs Whisper turbo 6.01% |
+| 英文 / 多语种 | Whisper large-v3-turbo 仍是第一梯队 | LibriSpeech WER：turbo 1.96% < Parakeet 2.5% < SenseVoice 3.25% < Whisper small 3.95% |
+| 真实会议（含专名） | 所有模型错误率涨约 5 倍，热词表比换模型更有效 | turbo 11% / medium 9% / small 15%；FunASR 原生支持热词，Whisper 只能靠 `initial_prompt` |
+| 本机硬件 | RTX 3050 Laptop 4GB + i5-11260H + 15.7GB | turbo INT8 约 1.5GB 显存可跑；SenseVoice 0.25–0.45GB；Qwen3-ASR 1.7B 峰值约 3.9GB，**临界，不建议** |
+
+**因此 P0 的默认选择**：faster-whisper **large-v3-turbo + INT8**（`device=auto`）。它在 4GB 显卡上有余量、99 语种、生态成熟；中文弱点在 P1 通过 FunASR/SenseVoice 双引擎 + 热词表补，而不是现在换成跑不动的 Qwen3-ASR。
+
+- 引擎：faster-whisper，INT8 `device=auto`，复用 `sidecars/asr/transcribe.py`。
+- 默认模型：`large-v3-turbo`（约 1.6 GB）。P0 只提供这一种，避免配置面过多。
+- 模型分发：**不随安装包内置**。安装包已 66 MB，再塞模型会让下载体积失控。首次使用时用户主动触发下载到 `%LOCALAPPDATA%/Convo Insight/asr/models/`，下载前显示体积与来源；也支持手动放置模型后离线使用。
+- 模型目录可换盘：Rust 与 Python 都认 `CONVO_ASR_MODEL_DIR` 环境变量，指向自定义目录后两边一致。C 盘紧张时（实测只剩 634 MB 时 1.6 GB 模型下载必失败）把模型放到 D 盘即可，无需改代码。
+- 模型不可用时的行为（P0 已修）：旧的 `mock_segments()` 已删除。sidecar 现在只输出两种结果——`status: ok` 带真实片段，或 `status: error` 带 `ASR_MODEL_MISSING` / `ASR_DEPENDENCY_MISSING` / `ASR_AUDIO_MISSING` / `ASR_TRANSCRIBE_FAILED`。默认禁止联网下载，只有 `asr_prepare_model` 命令在用户确认后才下载。Rust 侧 `parse_sidecar_output` 会把任何无 `status: ok` 的输出判为错误，**占位文本进不了摘要**。
+- 环境复用：`%LOCALAPPDATA%/Convo Insight/asr/venv` 独立 venv，基础解释器复用随包 Python 3.11.9（`resources/wechat-export/python/python.exe`），与微信导出环境互不污染。
+- **依赖版本坑（2026-12-08 实测）**：`sidecars/asr/requirements.txt` 必须用 `faster-whisper==1.2.1`。1.0.3 的内置模型表里没有 `large-v3-turbo`，会误报「模型不存在」；且 1.x 的 `utils.py` 直接 `import requests` 却未声明该依赖，requirements 必须显式加 `requests>=2.31`。turbo 的 HF repo 是 `mobiuslabsgmbh/faster-whisper-large-v3-turbo`（不是 Systran），代码已从 `_MODELS` 动态读取，不要写死 owner。国内下载需 `HF_ENDPOINT=https://hf-mirror.com` 或用户手动放置模型。
 
 ### 3.3 长音频、进度与取消
 
@@ -80,7 +94,7 @@ P0 阶段不引入任何新入口：用户把手机录音文件放到电脑上�
 现有 `transcribe.py` 把片段轮流标成「说话人 1 / 说话人 2」，这只是占位。**不要把它宣传为说话人识别**。
 
 - P0/P1 阶段提供的是**基于停顿和音频特征的启发式分段**，标签为「片段 A/B/C」，用户可手动改成真实姓名。
-- 真实的说话人识别（diarization）需要 pyannote 等重型模型，体积和 CPU 开销都远超当前定位，暂不引入。
+- 真实的说话人识别（diarization）pyannote 需要 Hugging Face 授权令牌，工程成本高；P1 若要做，优先用 FunASR 自带的 CAM++ 说话人分离，绕开授权坑。
 - 摘要里的「承诺」「待办」引用说话人时，以用户校对后的标签为准；未校对的片段不生成带姓名的承诺。
 
 ### 3.5 微信 SILK 语音
@@ -121,7 +135,7 @@ P0 阶段不引入任何新入口：用户把手机录音文件放到电脑上�
 
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
-| **P0 打通链路** | 把 `run_asr` 真正接到 Python sidecar；模型缺失明确失败、不再 mock；手机录音文件（mp3/m4a/wav）导入并转写 | 放一段真实录音，得到真实文字；拔掉模型时明确报错而非占位文字 |
+| **P0 打通链路**（已完成） | `run_asr` 已真正调用 Python sidecar；mock 已删除，缺失明确报错；新增 `asr_environment` 状态查询与 `asr_prepare_model` 用户主动下载；默认 large-v3-turbo INT8 | 放一段真实录音得到真实文字；模型缺失返回错误码而非占位文字（Rust 4 项单测 + sidecar 实测） |
 | **P1 体验与格式** | ffmpeg 预处理、SILK 转码、长音频分段、进度/取消/重试、用户校对与说话人标注 | 1 小时音频可完成；取消后无残留临时文件；微信语音可转写 |
 | **P2 桥接语音** | 验证平台可行性后，接入助手语音消息 | 手机发语音给助手，收到一条合并后的转写结果；不越界读群聊 |
 | **P3 局域网录入（可选）** | 桌面端临时上传页，一次性令牌、只监听局域网 | 手机浏览器可上传，公网不可达，服务用完即关 |
