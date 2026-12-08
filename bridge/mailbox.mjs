@@ -12,6 +12,7 @@
  *   inbox/processed/       执行器处理完移到这里（文件名即幂等键）
  *   outbox/*.json          执行器写入，等桥接层发出
  *   outbox/files/          长回答正文（.txt），由 outbox 条目的 file 字段引用
+ *   files/inbound/         用户发来的图片、文件，落盘后的真身（inbox 条目用 files 引用）
  *   outbox/sent/           发送成功后的归档
  *   outbox/failed/         发送失败后的归档，附带 error 字段
  */
@@ -97,6 +98,9 @@ export class Mailbox {
     this.processedDir = join(this.inboxDir, 'processed');
     this.outboxDir = join(dir, 'outbox');
     this.filesDir = join(this.outboxDir, 'files');
+    // 入站附件单独放：出站的是执行器写的，入站的是桥接层从微信下载的，
+    // 混在一起归档时容易把用户发来的图当成本次要发出去的东西。
+    this.inboundFilesDir = join(dir, 'files', 'inbound');
     this.sentDir = join(this.outboxDir, 'sent');
     this.failedDir = join(this.outboxDir, 'failed');
   }
@@ -107,6 +111,7 @@ export class Mailbox {
       this.processedDir,
       this.outboxDir,
       this.filesDir,
+      this.inboundFilesDir,
       this.sentDir,
       this.failedDir
     ]) {

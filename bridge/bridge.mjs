@@ -15,7 +15,7 @@
  */
 
 import { createInterface } from 'node:readline'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, extname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 
@@ -28,6 +28,7 @@ import {
   QUOTA_PER_TOKEN,
   StateStore,
   conversationKey,
+  downloadItemMedia,
   login,
   quotaLedgerFor,
   sendFile,
@@ -165,6 +166,67 @@ async function emitStatus() {
 }
 
 /**
+ * 入站附件落盘目录。与 `outbox/files`（执行器写的正文）分开，避免归档时混在一起。
+ */
+const INBOUND_FILES = join(mailbox.dir, 'files', 'inbound')
+
+/**
+ * 按文件头判真实图片格式。
+ *
+ * 微信给的文件名一律是 `image-<时间>.jpg`，但内容可能是 PNG（截图、表情）。
+ * 扩展名错了会让下游按错格式解码，看到的是坏图或黑块。
+ */
+function sniffExt(data, fallbackName, kind) {
+  const b = data
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return '.png'
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return '.jpg'
+  if (b.length >= 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return '.gif'
+  if (b.length >= 12 && b.slice(0, 4).toString('ascii') === 'RIFF') return '.webp'
+  const named = extname(fallbackName ?? '')
+  if (named) return named
+  return kind === 'image' ? '.jpg' : '.bin'
+}
+
+/**
+ * 把这条消息里的图片、文件从腾讯 CDN 下载并解密，落到本地。
+ *
+ * 为什么非得在桥接层做：媒体是加密后放在 CDN 上的，只有这里握着账号令牌和 AES 密钥。
+ * 执行器那边只有 JSON，永远拿不到图——以前这里只记了个 `mediaCount`，
+ * 等于告诉执行器「有 1 张图」却不给它图，它当然只能回「我看不到图片」。
+ *
+ * 单张失败不影响整条消息：文字照常投递，失败原因一起交出去，执行器能说明白。
+ */
+async function saveInboundMedia(message, baseName) {
+  const items = message.media ?? []
+  if (items.length === 0) return []
+  await mkdir(INBOUND_FILES, { recursive: true })
+  const saved = []
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index]
+    try {
+      const got = await downloadItemMedia({ item })
+      if (got === undefined) {
+        saved.push({ index, error: '消息里没有可下载的媒体引用' })
+        continue
+      }
+      const ext = sniffExt(got.data, got.fileName, got.kind)
+      const name = `${baseName}-${index + 1}${ext}`
+      const target = join(INBOUND_FILES, name)
+      const temp = `${target}.tmp`
+      await writeFile(temp, got.data)
+      await rename(temp, target)
+      saved.push({ path: target, kind: got.kind, name: got.fileName ?? name, bytes: got.data.length })
+      log(`已收下入站媒体：${name}（${got.kind}，${got.data.length} 字节）`)
+    } catch (error) {
+      const reason = describe(error)
+      saved.push({ index, error: reason })
+      log(`入站媒体下载失败（第 ${index + 1} 个）：${reason}`)
+    }
+  }
+  return saved
+}
+
+/**
  * 把一条入站消息落成信件，交给外部执行器。
  *
  * 未启用时返回 false，调用方继续走原来的本地只读遥控，行为完全不变。
@@ -175,7 +237,10 @@ async function relayToMailbox(message) {
   if (config.enabled !== true) return false
 
   const text = String(message.text ?? '').trim()
-  if (text === '') return false
+  // 只发了一张图、没有文字，也是要办的事。以前这里直接把纯媒体消息丢掉，
+  // 表现就是「手机发了图，电脑这边什么都没有」。
+  const hasMedia = (message.media?.length ?? 0) > 0
+  if (text === '' && !hasMedia) return false
 
   let owner = config.ownerPeerId
   if (owner === '') {
@@ -190,11 +255,15 @@ async function relayToMailbox(message) {
   }
 
   const fileName = inboxFileName({ receivedAt: message.receivedAt, messageId: message.messageId })
+  // 先把图下载下来，再写信封：执行器看到 files 里是真实存在的路径，才可能真的读图。
+  const files = await saveInboundMedia(message, fileName.replace(/\.json$/, ''))
   const entry = {
     id: fileName.replace(/\.json$/, ''),
     peerId: message.peerId,
     conversationId: message.conversationId,
     text,
+    // 一张都没下下来时留空数组，执行器据此判断「有图但没取到」，不至于当成纯文字。
+    files,
     mediaCount: message.media?.length ?? 0,
     messageId: message.messageId ?? '',
     receivedAt: message.receivedAt,
