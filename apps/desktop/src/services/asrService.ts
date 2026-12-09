@@ -124,6 +124,15 @@ export async function runAsr(
   });
 }
 
+/**
+ * 把前端解码好的音频写成 staging 临时文件，返回可交给 runAsr 的路径。
+ * 微信语音在界面上是用 WASM 解成 WAV 的，前端没有文件系统写权限，
+ * 所以由 Rust 落到 staging 目录；这些文件能被「清理临时文件」一并清掉。
+ */
+export async function asrWriteTempAudio(base64: string, ext = 'wav'): Promise<string> {
+  return invoke('asr_write_temp_audio', { base64, ext });
+}
+
 export async function cancelAsr(): Promise<{ status: string; cancelled: boolean }> {
   return invoke('asr_cancel');
 }

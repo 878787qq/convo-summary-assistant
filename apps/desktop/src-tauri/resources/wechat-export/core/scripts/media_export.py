@@ -985,7 +985,7 @@ def collect_media(account_root: Path, media_dir: Path, hints: list[dict], kinds:
                 continue
             plain, ext, fmt = normalize_bytes(data, found[1], found[0])
             note = ("微信自研动图容器，未转码" if fmt == "wxgf" else
-                    "原始语音编码，非 WAV；需支持 SILK 的播放器" if fmt == "silk" else
+                    "微信 SILK 语音，软件内会本地解码播放并可一键转文字" if fmt == "silk" else
                     "未识别的容器，按本机缓存原样导出并按 sha256 校验字节完整性；未做内容级解析，请用对应程序打开" if fmt == "binary" else "")
             # wxgf 是微信私有容器，普通看图软件打不开；用本机微信自带解码组件转码：
             # 多帧动图优先完整 GIF / APNG，静态表情仍转 JPEG 首帧。

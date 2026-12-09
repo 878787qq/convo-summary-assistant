@@ -23,7 +23,6 @@ import {
 } from 'lucide-react';
 import { posterAssetId, type AttachmentKind, type MediaAttachment } from '@convo/shared';
 import { cn } from '@convo/ui';
-import { getMediaAssets } from '../services/mediaStore';
 import {
   listOpenWithApps,
   openFileWith,
@@ -32,6 +31,9 @@ import {
 } from '../services/importBundle';
 import { loadExportPreferences } from '../services/wechatExportPreferences';
 import { getEnvironment } from '../services/wechatExport';
+import { useMediaDataUrls as useMediaDataUrlsFromStore } from '../services/mediaAssets';
+import { isVoiceAttachment } from '../services/voiceAudio';
+import { VoiceAttachmentList } from './VoiceMessage';
 
 export function formatBytes(value?: number): string {
   if (!value || value <= 0) return '大小未知';
@@ -76,29 +78,7 @@ export function videoNeedsCover(attachment: MediaAttachment): boolean {
 }
 
 export function useMediaDataUrls(attachments: MediaAttachment[]): Record<string, string> {
-  const idsKey = attachments
-    .filter((item) => item.hasAsset)
-    .flatMap((item) => item.posterPath ? [item.id, posterAssetId(item.id)] : [item.id])
-    .sort()
-    .join('|');
-  const [urls, setUrls] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    let cancelled = false;
-    const ids = idsKey ? idsKey.split('|') : [];
-    if (ids.length === 0) {
-      setUrls({});
-      return;
-    }
-    void getMediaAssets(ids).then((result) => {
-      if (!cancelled) setUrls(result);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [idsKey]);
-
-  return urls;
+  return useMediaDataUrlsFromStore(attachments);
 }
 
 function statusText(attachment: MediaAttachment): string {
@@ -540,12 +520,20 @@ export function MediaAttachmentList({
   const [openWith, setOpenWith] = useState<MediaAttachment | null>(null);
   const urls = useMediaDataUrls(attachments);
   const items = useMemo(() => attachments.slice(0, compact ? 8 : 12), [attachments, compact]);
+  /*
+    语音单独走语音气泡：SILK 在 WebView 里放不出来，塞进通用的 96×96 文件卡
+    只会显示一个点了没反应的文件名。其余类型仍用网格。
+  */
+  const voiceItems = useMemo(() => items.filter(isVoiceAttachment), [items]);
+  const gridItems = useMemo(() => items.filter((item) => !isVoiceAttachment(item)), [items]);
   if (items.length === 0) return null;
 
   return (
     <>
+      <VoiceAttachmentList attachments={voiceItems} mine={mine} compact={compact} />
+      {gridItems.length > 0 && (
       <div className={cn('mt-2 flex flex-wrap gap-2', compact && 'gap-1.5')}>
-        {items.map((attachment, index) => {
+        {gridItems.map((attachment, index) => {
           const Icon = mediaKindIcon(attachment.kind);
           const dataUrl = attachment.hasAsset ? urls[attachment.id] : undefined;
           const posterUrl = attachment.posterPath ? urls[posterAssetId(attachment.id)] : undefined;
@@ -645,6 +633,7 @@ export function MediaAttachmentList({
           );
         })}
       </div>
+      )}
       {openWith?.localPath && (
         <OpenWithDialog
           path={openWith.localPath}

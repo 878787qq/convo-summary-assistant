@@ -853,6 +853,71 @@ pub fn asr_cancel(state: State<'_, AsrState>) -> Result<Value, String> {
     Ok(json!({ "status": "ok", "cancelled": false }))
 }
 
+/// 把前端解码好的音频写成 staging 临时文件，返回可交给 `run_asr` 的路径。
+///
+/// 微信语音是 SILK，前端用 WASM 解成 WAV 后没有文件系统写权限；这里只负责
+/// 「base64 → 临时文件」这一步，转写仍走 `run_asr` 的完整链路（进度、取消、
+/// 预处理都一样）。文件落在 staging 目录，`asr_clean_temp` 能一并清掉。
+#[tauri::command]
+pub fn asr_write_temp_audio(base64: String, ext: Option<String>) -> Result<String, String> {
+    let payload = decode_base64(&base64)?;
+    if payload.is_empty() {
+        return Err("ASR_BAD_AUDIO: 语音内容为空，可能导出时文件就不完整".into());
+    }
+    if payload.len() as u64 > MAX_AUDIO_BYTES {
+        return Err("ASR_AUDIO_TOO_LARGE: 音频超过 500 MB 上限".into());
+    }
+    let suffix = match ext.as_deref().map(str::trim).map(str::to_ascii_lowercase) {
+        Some(value) if matches!(value.as_str(), "wav" | "mp3" | "m4a" | "ogg" | "flac") => value,
+        _ => "wav".to_string(),
+    };
+    let directory = staging_dir()?;
+    fs::create_dir_all(&directory).map_err(|error| format!("ASR_MKDIR_FAILED: {:?}", error.kind()))?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let path = directory.join(format!("voice-{}.{}", stamp, suffix));
+    fs::write(&path, &payload).map_err(|error| format!("ASR_WRITE_FAILED: {:?}", error.kind()))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// 标准 base64 解码，容忍缺省 padding、换行与 URL 安全字符。
+/// 不引入额外 crate：只为这一处小用途，避免多一个编译依赖。
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    fn sextet(byte: u8) -> Option<u8> {
+        match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::with_capacity(input.len() / 4 * 3 + 3);
+    let mut buffer: u32 = 0;
+    let mut bits = 0u32;
+    for byte in input.bytes() {
+        if byte == b'=' {
+            break;
+        }
+        let Some(value) = sextet(byte) else {
+            continue;
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buffer >> bits) & 0xff) as u8);
+        }
+    }
+    if out.is_empty() {
+        return Err("ASR_BAD_AUDIO_BASE64: 无法解析语音内容".into());
+    }
+    Ok(out)
+}
+
 /// 一键清理预处理缓存；原始录音文件绝不会被删除。
 #[tauri::command]
 pub fn asr_clean_temp(state: State<'_, AsrState>) -> Result<Value, String> {

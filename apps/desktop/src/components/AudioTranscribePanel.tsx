@@ -451,7 +451,7 @@ export default function AudioTranscribePanel({ onImport }: AudioTranscribePanelP
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#E5E7EB]/70 pt-3">
         <p className="text-[11px] leading-5 text-[#9CA3AF]">
-          支持 mp3 / m4a / wav / flac / ogg / amr；微信 SILK 请先转成通用格式。单次上限 500 MB、2 小时。
+          支持 mp3 / m4a / wav / flac / ogg / amr。微信语音不必先转换：在会话页的语音气泡上点「转文字」即可。单次上限 500 MB、2 小时。
         </p>
         <button type="button" className={ghostButtonClass} onClick={() => void clearCache()}>
           <Trash2 size={14} /> 清理转写缓存

@@ -101,14 +101,21 @@ P1 已把假的轮流标注换成**基于停顿的启发式分段**（`assign_sp
 - 真实的说话人识别（diarization）pyannote 需要 Hugging Face 授权令牌，工程成本高；若后续要做，优先用 FunASR 自带的 CAM++ 说话人分离，绕开授权坑。
 - 纯逻辑自测：`python sidecars/asr/test_transcribe.py`（不依赖模型，覆盖分段、进度、缓存判定）。
 
-### 3.5 微信 SILK 语音（实测限制，已调整口径）
+### 3.5 微信 SILK 语音：播放与转写（2026-12-09 已打通）
 
-**2026-12-08 实测**：项目随包 ffmpeg 9.0.2 *不含 SILK 解码器*（`ffmpeg -decoders | grep silk` 为空）。所以原先「用随包 ffmpeg 把 SILK 转 WAV」的方案不成立，P1 不做 SILK 自动转码。
+**背景**：随包 ffmpeg 9.0.2 不含 SILK 解码器（`ffmpeg -decoders | grep silk` 为空），所以「用 ffmpeg 转 WAV」这条路不通。
 
-- `asr_prepare_audio` 对 `.silk` 明确返回 `ASR_FORMAT_UNSUPPORTED`，提示用户先转成 mp3/m4a/wav；绝不把失败伪装成转写成功。
-- 随包 ffmpeg **支持** mp3 / m4a(AAC) / wav / flac / ogg / opus / webm / amr / wma，这些格式可正常预处理为 16 kHz 单声道 WAV。
-- 如果以后确实要自动接 SILK，需另加 SILK 解码库（如 silk-v3-decoder）并单独验证，不复用现有 ffmpeg。
-- 转码只在本机 staging 目录进行，不联网、不上传；原始语音文件绝不删除。
+**现在的做法**：改用 `silk-wasm`（约 290 KB，WASM，随包运行、不联网）在前端把 SILK 解成 PCM，再封成 WAV：
+
+- 采样率固定 24 kHz（微信语音的默认值；SILK 容器本身不写采样率，用错会变调、时长翻倍）。
+- 解码结果按附件 id 缓存，重复点击播放不重复解码；会话切换时释放 blob URL。
+- 播放走 `<audio>` + 自绘进度条，时长用 `getDuration` 读取后按 `3"` / `1'05"` 显示。
+- 「转文字」把同一份 WAV 交给现有 faster-whisper 链路：`asr_write_temp_audio`（base64 → staging 临时文件）→ `run_asr`，进度/取消/预处理全部复用。
+- 导出的 SILK 偶尔带 1 字节 `0x02` 前缀，解码前会剥掉。
+
+**抓取边界**：语音文件必须先在微信客户端点开播放过一次才会缓存到本机（`FileStorage/MsgAttach` 等目录）。没缓存时导出只能标 `missing`，界面会提示「在微信里点开这条语音播放一次，再重新抓取」——软件不联网补齐，也不伪造音频。
+
+**仍不支持**：手动导入 `.silk` 文件走 `asr_prepare_audio` 时依旧明确拒绝（`ASR_FORMAT_UNSUPPORTED`），因为 ffmpeg 解不了；会话页里的语音消息不受这个限制。
 
 ## 4. 微信桥接助手里的语音消息（P2）
 

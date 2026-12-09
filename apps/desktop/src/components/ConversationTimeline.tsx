@@ -23,6 +23,7 @@ import type { ConversationRecord, ConversationSegment, SegmentKind } from '@conv
 import { redactText } from '../services/privacyService';
 import { describeMergeNotice } from '../services/mergeImport';
 import { MediaAttachmentList } from './MediaAttachmentView';
+import { isVoiceAttachment } from '../services/voiceAudio';
 
 interface ConversationTimelineProps {
   record?: ConversationRecord;
@@ -287,6 +288,14 @@ function MessageBubble({
 
   const Icon = kindIcon(segment.kind);
   const forwarded = segment.forwardedSegments ?? [];
+  /*
+    语音消息的正文在微信导出里只有 `[语音]` 占位。真正的可播放内容是附件，
+    由 MediaAttachmentList 里的语音气泡承担；这里再把占位文本画出来，
+    气泡里就会出现「[语音]」+ 语音条两份重复信息。
+  */
+  const voiceAttachments = (segment.media ?? []).filter(isVoiceAttachment);
+  const textIsVoicePlaceholder =
+    voiceAttachments.length > 0 && /^\s*(\[语音\]|语音|\[voice\])\s*$/i.test(segment.text);
   return (
     <div
       id={`segment-${segment.id}`}
@@ -328,9 +337,11 @@ function MessageBubble({
             </span>
           )}
         </div>
-        <p className={cn('whitespace-pre-wrap break-words text-sm leading-6', mine ? 'text-white' : 'text-[#374151]')}>
-          <HighlightedText text={redactText(segment.text, redactEnabled)} query={query} />
-        </p>
+        {!textIsVoicePlaceholder && (
+          <p className={cn('whitespace-pre-wrap break-words text-sm leading-6', mine ? 'text-white' : 'text-[#374151]')}>
+            <HighlightedText text={redactText(segment.text, redactEnabled)} query={query} />
+          </p>
+        )}
         {segment.media && segment.media.length > 0 && (
           <MediaAttachmentList attachments={segment.media} mine={mine} />
         )}

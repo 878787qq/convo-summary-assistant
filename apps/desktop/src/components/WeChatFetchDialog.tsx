@@ -833,7 +833,7 @@ export default function WeChatFetchDialog({
                       <span>
                         同时抓取本机已缓存的图片 / 表情 / 语音 / 视频 / 文件
                         <span className="block text-[10px] text-[#B45309]/80">
-                          只复制本机已下载的文件，不联网补齐；会增加耗时与磁盘占用。
+                          只复制本机已下载的文件，不联网补齐；会增加耗时与磁盘占用。语音需要先在微信里点开播放过一次，才会缓存到本机。
                         </span>
                       </span>
                     </label>
