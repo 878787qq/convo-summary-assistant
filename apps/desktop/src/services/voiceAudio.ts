@@ -136,6 +136,15 @@ export function releaseVoiceCache(): void {
   decodedCache.clear();
 }
 
+/**
+ * 只读时长，不做完整解码。列表里每条语音都要显示 `3"`，而 getDuration 只解析
+ * 帧头、几乎不耗 CPU；等用户点播放才做 PCM 解码。
+ */
+export function readSilkDuration(dataUrl: string): number {
+  const silk = stripSilkPrefix(dataUrlToBytes(dataUrl));
+  return getDuration(silk, 20);
+}
+
 /** 毫秒 → 微信风格的 `3"` / `1'05"`。 */
 export function formatVoiceDuration(durationMs: number): string {
   const totalSeconds = Math.max(1, Math.round(durationMs / 1000));

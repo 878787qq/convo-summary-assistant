@@ -15,6 +15,7 @@ import {
   decodeSilkVoice,
   formatVoiceDuration,
   isSilkVoice,
+  readSilkDuration,
   type DecodedVoice
 } from '../services/voiceAudio';
 import { asrWriteTempAudio, describeAsrError, runAsr } from '../services/asrService';
@@ -70,6 +71,7 @@ function VoiceBubble({
   compact: boolean;
 }) {
   const [decoded, setDecoded] = useState<DecodedVoice | null>(null);
+  const [durationHint, setDurationHint] = useState(0);
   const [decoding, setDecoding] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -87,6 +89,20 @@ function VoiceBubble({
       audio?.pause();
     };
   }, []);
+
+  /*
+    微信的语音条一定带时长，哪怕还没点播放。这里只解析 SILK 帧头拿时长
+    （不解码 PCM），失败就退回「语音」两个字，不假装知道时长。
+  */
+  useEffect(() => {
+    if (!dataUrl || decoded || !isSilkVoice(attachment)) return;
+    try {
+      const value = readSilkDuration(dataUrl);
+      if (value > 0) setDurationHint(value);
+    } catch {
+      // 容器异常时保持「语音」占位，播放时再给明确错误
+    }
+  }, [attachment, dataUrl, decoded]);
 
   const prepare = useCallback(async (): Promise<DecodedVoice> => {
     if (decoded) return decoded;
@@ -158,8 +174,9 @@ function VoiceBubble({
   };
 
   const missing = missingVoiceText(attachment);
-  const durationLabel = decoded ? formatVoiceDuration(decoded.durationMs) : '语音';
-  const seconds = decoded ? Math.max(1, Math.round(decoded.durationMs / 1000)) : 3;
+  const durationMs = decoded?.durationMs || durationHint;
+  const durationLabel = durationMs > 0 ? formatVoiceDuration(durationMs) : '语音';
+  const seconds = durationMs > 0 ? Math.max(1, Math.round(durationMs / 1000)) : 3;
   const bubbleWidth = Math.min(compact ? 210 : 260, 104 + seconds * 7);
 
   if (missing) {
@@ -249,9 +266,6 @@ function VoiceBubble({
           {transcribing ? <Loader2 size={11} className="animate-spin" /> : <Wand2 size={11} />}
           {transcribing ? '转写中…' : '转文字'}
         </button>
-        {isSilkVoice(attachment) && !decoded && !error && (
-          <span className={mine ? 'text-white/50' : 'text-[#9CA3AF]'}>SILK · 本地解码</span>
-        )}
         {attachment.localPath && (
           <button
             type="button"
