@@ -477,64 +477,139 @@ export default function ConversationTimeline({
     <section
       className={
         embedded
-          ? 'flex h-full min-h-0 flex-col p-5'
+          ? 'flex h-full min-h-0 flex-col p-4'
           : cn(glassCardClass, 'flex min-h-[420px] flex-col p-5')
       }
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-[#1F2937]">原文时间轴</h2>
-          <p className="mt-1 text-xs text-[#9CA3AF]">
-            {record.segments.length} 条消息
-            {meta?.rangeStart && meta?.rangeEnd
-              ? ` · ${formatMetaTime(meta.rangeStart, timeZone)} → ${formatMetaTime(meta.rangeEnd, timeZone)}`
-              : ''}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {onOpenGoodsList && (
-            <button
-              type="button"
-              onClick={onOpenGoodsList}
-              title="把这条会话里的订货量整理成可打印的货品清单"
-              className="inline-flex items-center gap-1 rounded-full bg-[#2DD4BF]/12 px-2.5 py-1 text-[11px] font-medium text-[#0F766E] transition hover:bg-[#2DD4BF]/20"
-            >
-              <ClipboardList size={12} /> 货品清单
-            </button>
-          )}
-          <span className="rounded-full bg-[#4F6BFF]/10 px-2.5 py-1 text-[11px] font-medium text-[#4F6BFF]">
-            {record.sourceFormat === 'wechat-json' ? '结构化导入' : '文本导入'}
-          </span>
-        </div>
-      </div>
-
-      {badges.length > 0 && (
-        <div className="mt-3 flex flex-wrap gap-1.5">
-          {badges.map((badge) => (
-            <span key={badge} className="rounded-full bg-white/70 px-2 py-0.5 text-[11px] text-[#6B7280]">
-              {badge}
+      {embedded ? (
+        /*
+          嵌入一栏时，卡片外壳已经由会话页的 header 提供（原文/摘要切换 + 消息条数），
+          这里再把「大标题 + 徽章墙 + 合并提示 + 导出说明」全部铺开，会把消息区顶到
+          半屏以下。压成一行：左侧一行摘要（可展开看全部元信息），右侧保留动作按钮。
+        */
+        <div className="flex items-center gap-2">
+          <details className="min-w-0 flex-1 text-[11px] text-[#6B7280]">
+            <summary className="flex cursor-pointer list-none items-center gap-1.5 hover:text-[#374151]">
+              <span className="truncate">
+                {record.segments.length} 条消息
+                {meta?.chatType ? ` · ${meta.chatType === 'group' ? '群聊' : meta.chatType === 'private' ? '单聊' : meta.chatType}` : ''}
+                {mediaSummary && mediaSummary.total > 0 ? ` · 媒体 ${mediaSummary.total} 个` : ''}
+                {systemCount > 0 ? ` · 系统提示 ${systemCount}` : ''}
+              </span>
+              <ChevronDown size={12} className="shrink-0" />
+            </summary>
+            <div className="mt-2 space-y-1.5 rounded-xl bg-white/70 p-2.5">
+              {meta?.rangeStart && meta?.rangeEnd && (
+                <p className="text-[11px] leading-5">
+                  {formatMetaTime(meta.rangeStart, timeZone)} → {formatMetaTime(meta.rangeEnd, timeZone)}
+                </p>
+              )}
+              {badges.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {badges.map((badge) => (
+                    <span key={badge} className="rounded-full bg-[#4F6BFF]/8 px-2 py-0.5 text-[11px] text-[#4B5563]">
+                      {badge}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {meta?.scopeNote && <p className="leading-5 text-[#6B7280]">{meta.scopeNote}</p>}
+            </div>
+          </details>
+          <div className="flex shrink-0 items-center gap-2">
+            {onOpenGoodsList && (
+              <button
+                type="button"
+                onClick={onOpenGoodsList}
+                title="把这条会话里的订货量整理成可打印的货品清单"
+                className="inline-flex items-center gap-1 rounded-full bg-[#2DD4BF]/12 px-2.5 py-1 text-[11px] font-medium text-[#0F766E] transition hover:bg-[#2DD4BF]/20"
+              >
+                <ClipboardList size={12} /> 货品清单
+              </button>
+            )}
+            <span className="rounded-full bg-[#4F6BFF]/10 px-2.5 py-1 text-[11px] font-medium text-[#4F6BFF]">
+              {record.sourceFormat === 'wechat-json' ? '结构化导入' : '文本导入'}
             </span>
-          ))}
+          </div>
         </div>
+      ) : (
+        <>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-[#1F2937]">原文时间轴</h2>
+              <p className="mt-1 text-xs text-[#9CA3AF]">
+                {record.segments.length} 条消息
+                {meta?.rangeStart && meta?.rangeEnd
+                  ? ` · ${formatMetaTime(meta.rangeStart, timeZone)} → ${formatMetaTime(meta.rangeEnd, timeZone)}`
+                  : ''}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {onOpenGoodsList && (
+                <button
+                  type="button"
+                  onClick={onOpenGoodsList}
+                  title="把这条会话里的订货量整理成可打印的货品清单"
+                  className="inline-flex items-center gap-1 rounded-full bg-[#2DD4BF]/12 px-2.5 py-1 text-[11px] font-medium text-[#0F766E] transition hover:bg-[#2DD4BF]/20"
+                >
+                  <ClipboardList size={12} /> 货品清单
+                </button>
+              )}
+              <span className="rounded-full bg-[#4F6BFF]/10 px-2.5 py-1 text-[11px] font-medium text-[#4F6BFF]">
+                {record.sourceFormat === 'wechat-json' ? '结构化导入' : '文本导入'}
+              </span>
+            </div>
+          </div>
+
+          {badges.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              {badges.map((badge) => (
+                <span key={badge} className="rounded-full bg-white/70 px-2 py-0.5 text-[11px] text-[#6B7280]">
+                  {badge}
+                </span>
+              ))}
+            </div>
+          )}
+        </>
       )}
 
       {record.mergeNotice && (
-        <div className="mt-3 rounded-xl border border-[#4F6BFF]/20 bg-[#4F6BFF]/6 p-3">
-          <p className="flex items-start gap-1.5 text-[11px] leading-5 text-[#1D4ED8]">
-            <RefreshCw size={13} className="mt-0.5 shrink-0" />
-            <span className="min-w-0">
-              <span className="font-medium">同一聊天对象再次导入，已合并：</span>
-              {describeMergeNotice(record.mergeNotice)}
-              {record.mergeNotice.changes.length > 0 && (
-                <span className="mt-0.5 block text-[#4B5563]">{record.mergeNotice.changes.join('；')}</span>
-              )}
-            </span>
-          </p>
-        </div>
+        embedded ? (
+          <details className="mt-2 rounded-lg bg-[#4F6BFF]/6 px-2.5 py-1 text-[11px] leading-5 text-[#1D4ED8]">
+            <summary className="flex cursor-pointer items-center gap-1.5">
+              <RefreshCw size={12} className="shrink-0" />
+              <span className="truncate">
+                已合并新消息：{describeMergeNotice(record.mergeNotice)}
+              </span>
+            </summary>
+            {record.mergeNotice.changes.length > 0 && (
+              <p className="mt-0.5 pl-4 text-[#4B5563]">{record.mergeNotice.changes.join('；')}</p>
+            )}
+          </details>
+        ) : (
+          <div className="mt-3 rounded-xl border border-[#4F6BFF]/20 bg-[#4F6BFF]/6 p-3">
+            <p className="flex items-start gap-1.5 text-[11px] leading-5 text-[#1D4ED8]">
+              <RefreshCw size={13} className="mt-0.5 shrink-0" />
+              <span className="min-w-0">
+                <span className="font-medium">同一聊天对象再次导入，已合并：</span>
+                {describeMergeNotice(record.mergeNotice)}
+                {record.mergeNotice.changes.length > 0 && (
+                  <span className="mt-0.5 block text-[#4B5563]">{record.mergeNotice.changes.join('；')}</span>
+                )}
+              </span>
+            </p>
+          </div>
+        )
       )}
 
       {record.warnings && record.warnings.length > 0 && (
-        <div className="mt-3 space-y-1.5 rounded-xl border border-[#F59E0B]/20 bg-[#F59E0B]/8 p-3">
+        <div
+          className={
+            embedded
+              ? 'mt-2 space-y-1 rounded-lg border border-[#F59E0B]/20 bg-[#F59E0B]/8 px-2.5 py-1.5'
+              : 'mt-3 space-y-1.5 rounded-xl border border-[#F59E0B]/20 bg-[#F59E0B]/8 p-3'
+          }
+        >
           {record.warnings.map((warning) => (
             <p key={warning} className="flex items-start gap-1.5 text-[11px] leading-5 text-[#92400E]">
               <ShieldAlert size={13} className="mt-0.5 shrink-0" />
@@ -544,7 +619,7 @@ export default function ConversationTimeline({
         </div>
       )}
 
-      {meta?.scopeNote && (
+      {!embedded && meta?.scopeNote && (
         <details className="mt-3 rounded-xl bg-white/60 px-3 py-2 text-[11px] text-[#6B7280]">
           <summary className="flex cursor-pointer items-center gap-1.5 font-medium text-[#4B5563]">
             <Info size={12} /> 导出说明
@@ -553,7 +628,7 @@ export default function ConversationTimeline({
         </details>
       )}
 
-      <div className="mt-4 flex flex-wrap gap-2">
+      <div className={embedded ? 'mt-2 flex flex-wrap gap-2' : 'mt-4 flex flex-wrap gap-2'}>
         <label className="relative min-w-[160px] flex-1">
           <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#9CA3AF]" />
           <input
@@ -561,7 +636,9 @@ export default function ConversationTimeline({
             onChange={(event) => setQuery(event.target.value)}
             placeholder="搜索消息内容或发言人"
             aria-label="搜索消息"
-            className="w-full rounded-xl border border-[#4F6BFF]/10 bg-white/70 py-2 pl-8 pr-3 text-xs text-[#374151] outline-none transition focus:border-[#4F6BFF]/40"
+            className={`w-full rounded-xl border border-[#4F6BFF]/10 bg-white/70 pl-8 pr-3 text-xs text-[#374151] outline-none transition focus:border-[#4F6BFF]/40 ${
+              embedded ? 'py-1.5' : 'py-2'
+            }`}
           />
         </label>
         <label className="relative">
@@ -569,7 +646,9 @@ export default function ConversationTimeline({
             value={sender}
             onChange={(event) => setSender(event.target.value)}
             aria-label="按发言人筛选"
-            className="cursor-pointer appearance-none rounded-xl border border-[#4F6BFF]/10 bg-white/70 py-2 pl-3 pr-8 text-xs text-[#4B5563] outline-none transition focus:border-[#4F6BFF]/40"
+            className={`cursor-pointer appearance-none rounded-xl border border-[#4F6BFF]/10 bg-white/70 pl-3 pr-8 text-xs text-[#4B5563] outline-none transition focus:border-[#4F6BFF]/40 ${
+              embedded ? 'py-1.5' : 'py-2'
+            }`}
           >
             <option value="all">全部发言人</option>
             {senders.map((name) => (
@@ -582,32 +661,39 @@ export default function ConversationTimeline({
         </label>
       </div>
 
-      <div className="mt-4 min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
-        {groups.length === 0 && (
-          <p className="py-12 text-center text-sm text-[#9CA3AF]">没有符合条件的消息</p>
-        )}
-        {groups.map((group) => (
-          <div key={group.label} className="space-y-3">
-            <div className="flex items-center gap-2 text-[11px] font-medium text-[#9CA3AF]">
-              <CalendarDays size={12} />
-              <span>{group.label}</span>
-              <span className="h-px flex-1 bg-gradient-to-r from-[#4F6BFF]/10 to-transparent" />
+      {/*
+        嵌入一栏时栏宽可能到 1000px 以上，气泡再靠 86% 上限去撑也只是一条细长的
+        右侧小方块，左边一大片空白，看着像「聊天区很小」。这里把消息列限宽居中，
+        宽屏下变成一条正常的聊天列；窄屏时 max-w 不生效，宽度照旧吃满。
+      */}
+      <div className={cn('min-h-0 flex-1 overflow-y-auto pr-1', embedded ? 'mt-3' : 'mt-4')}>
+        <div className={cn('space-y-5', embedded && 'mx-auto w-full max-w-[860px]')}>
+          {groups.length === 0 && (
+            <p className="py-12 text-center text-sm text-[#9CA3AF]">没有符合条件的消息</p>
+          )}
+          {groups.map((group) => (
+            <div key={group.label} className="space-y-3">
+              <div className="flex items-center gap-2 text-[11px] font-medium text-[#9CA3AF]">
+                <CalendarDays size={12} />
+                <span>{group.label}</span>
+                <span className="h-px flex-1 bg-gradient-to-r from-[#4F6BFF]/10 to-transparent" />
+              </div>
+              {group.items.map((segment) => (
+                <MessageBubble
+                  key={segment.id}
+                  segment={segment}
+                  mine={segment.speaker === '我'}
+                  query={query}
+                  redactEnabled={redactEnabled}
+                  timeZone={timeZone}
+                  expanded={expanded.has(segment.id)}
+                  focused={focusedSegmentId === segment.id}
+                  onToggle={() => toggleForwarded(segment.id)}
+                />
+              ))}
             </div>
-            {group.items.map((segment) => (
-              <MessageBubble
-                key={segment.id}
-                segment={segment}
-                mine={segment.speaker === '我'}
-                query={query}
-                redactEnabled={redactEnabled}
-                timeZone={timeZone}
-                expanded={expanded.has(segment.id)}
-                focused={focusedSegmentId === segment.id}
-                onToggle={() => toggleForwarded(segment.id)}
-              />
-            ))}
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
     </section>
   );

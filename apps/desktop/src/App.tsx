@@ -1493,7 +1493,7 @@ export default function App() {
         )}
 
         {tab === 'conversations' && (
-          <div className="animate-fade-up grid gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
+          <div className="animate-fade-up grid gap-4 lg:grid-cols-[248px_minmax(0,1fr)]">
             <ConversationList
               records={records}
               selectedId={selectedId}
