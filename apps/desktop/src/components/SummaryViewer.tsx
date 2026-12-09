@@ -26,6 +26,11 @@ interface SummaryViewerProps {
   onCitationClick?: (segmentId: string) => void;
   /** 0.3.0：把只读待办提升为任务中心里的可写实体。 */
   onAddTodo?: (todo: TodoItem) => void;
+  /**
+   * 嵌在「原文 / 摘要」切换面板里时不再自绘卡片外壳：
+   * 外层已经给了固定高度，这里只负责撑满并让要点区自己滚。
+   */
+  embedded?: boolean;
 }
 
 function InlineMediaChip({
@@ -130,7 +135,8 @@ export default function SummaryViewer({
   summary,
   redactEnabled,
   onCitationClick,
-  onAddTodo
+  onAddTodo,
+  embedded = false
 }: SummaryViewerProps) {
   const mediaAttachments = useMemo(() => {
     const result: MediaAttachment[] = [];
@@ -172,7 +178,13 @@ export default function SummaryViewer({
 
   if (!record || !summary) {
     return (
-      <section className={cn(glassCardClass, 'flex min-h-[420px] items-center justify-center p-8 text-center')}>
+      <section
+        className={
+          embedded
+            ? 'flex h-full items-center justify-center p-8 text-center'
+            : cn(glassCardClass, 'flex min-h-[420px] items-center justify-center p-8 text-center')
+        }
+      >
         <div>
           <Sparkles size={28} className="mx-auto text-[#7C5CFF]/50" />
           <p className="mt-3 text-sm text-[#9CA3AF]">选择一条会话，查看结构化摘要与原文引用</p>
@@ -182,7 +194,13 @@ export default function SummaryViewer({
   }
 
   return (
-    <section className={cn(glassCardClass, 'flex min-h-[420px] flex-col p-5')}>
+    <section
+      className={
+        embedded
+          ? 'flex h-full min-h-0 flex-col p-5'
+          : cn(glassCardClass, 'flex min-h-[420px] flex-col p-5')
+      }
+    >
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold text-[#1F2937]">{record.title}</h2>
@@ -233,7 +251,7 @@ export default function SummaryViewer({
         </div>
       ) : null}
 
-      <div className="mt-4 grid flex-1 gap-3 overflow-y-auto pr-1 sm:grid-cols-2">
+      <div className="mt-4 grid min-h-0 flex-1 gap-3 overflow-y-auto pr-1 sm:grid-cols-2">
         <Section title="关键要点" icon={ListChecks}>
           <ul className="space-y-2">
             {summary.keyPoints.map((point, index) => (

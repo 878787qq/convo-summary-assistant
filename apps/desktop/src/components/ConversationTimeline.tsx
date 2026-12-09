@@ -30,6 +30,11 @@ interface ConversationTimelineProps {
   focusedSegmentId?: string;
   /** 打开货品清单选择面板（会话页入口）。 */
   onOpenGoodsList?: () => void;
+  /**
+   * 嵌在「原文 / 摘要」切换面板里时不再自绘卡片外壳：
+   * 外层已经给了固定高度，这里只负责撑满并让消息区自己滚。
+   */
+  embedded?: boolean;
 }
 
 function makeFormatter(options: Intl.DateTimeFormatOptions, timeZone?: string): Intl.DateTimeFormat {
@@ -368,7 +373,8 @@ export default function ConversationTimeline({
   record,
   redactEnabled,
   focusedSegmentId,
-  onOpenGoodsList
+  onOpenGoodsList,
+  embedded = false
 }: ConversationTimelineProps) {
   const [query, setQuery] = useState('');
   const [sender, setSender] = useState('all');
@@ -434,7 +440,13 @@ export default function ConversationTimeline({
 
   if (!record) {
     return (
-      <section className={cn(glassCardClass, 'flex min-h-[520px] items-center justify-center p-8 text-center')}>
+      <section
+        className={
+          embedded
+            ? 'flex h-full items-center justify-center p-8 text-center'
+            : cn(glassCardClass, 'flex min-h-[520px] items-center justify-center p-8 text-center')
+        }
+      >
         <div>
           <MessageCircle size={28} className="mx-auto text-[#4F6BFF]/40" />
           <p className="mt-3 text-sm text-[#9CA3AF]">请先导入或选择一条会话</p>
@@ -462,7 +474,13 @@ export default function ConversationTimeline({
   }
 
   return (
-    <section className={cn(glassCardClass, 'flex min-h-[420px] flex-col p-5')}>
+    <section
+      className={
+        embedded
+          ? 'flex h-full min-h-0 flex-col p-5'
+          : cn(glassCardClass, 'flex min-h-[420px] flex-col p-5')
+      }
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-[#1F2937]">原文时间轴</h2>
@@ -564,7 +582,7 @@ export default function ConversationTimeline({
         </label>
       </div>
 
-      <div className="mt-4 flex-1 space-y-5 overflow-y-auto pr-1">
+      <div className="mt-4 min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
         {groups.length === 0 && (
           <p className="py-12 text-center text-sm text-[#9CA3AF]">没有符合条件的消息</p>
         )}

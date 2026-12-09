@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BrainCircuit, CheckCircle2, ClipboardList, Layers3, ListChecks, ListTodo, MessagesSquare, ShieldCheck } from 'lucide-react';
+import { BrainCircuit, CheckCircle2, ClipboardList, Layers3, ListChecks, ListTodo, MessagesSquare, ShieldCheck, Sparkles } from 'lucide-react';
 import { summarizeConversation, TaskToolbox } from '@convo/agents';
 import {
   createId,
@@ -16,7 +16,7 @@ import { glassCardClass } from '@convo/ui';
 import AppShell, { type TabKey } from './components/AppShell';
 import AgentWorkspace, { AgentSidebar } from './components/AgentWorkspace';
 import ConsentDialog from './components/ConsentDialog';
-import ConversationList from './components/ConversationList';
+import ConversationList, { PAGE_HEIGHT_CLASS } from './components/ConversationList';
 import ConversationTimeline from './components/ConversationTimeline';
 import DataBackupPanel from './components/DataBackupPanel';
 import GoodsListPanel from './components/GoodsListPanel';
@@ -216,6 +216,11 @@ export default function App() {
 
   /** 操作方式：自己操作（页签） / 智能体（对话 + 右侧功能栏）。 */
   const [mode, setMode] = useState<UiMode>(loadUiMode);
+  /**
+   * 会话页右侧只有一栏，原文与摘要共用：三栏并排时两栏都不锁高，
+   * 页面会被消息条数拉到好几屏，聊天区还比摘要区窄。
+   */
+  const [detailTab, setDetailTab] = useState<'timeline' | 'summary'>('timeline');
   const [conversations, setConversations] = useState<AgentConversation[]>(loadAgentConversations);
   const [activeChatId, setActiveChatId] = useState<string>(() => conversations[0]?.id ?? '');
   const [agentBusy, setAgentBusy] = useState(false);
@@ -1260,6 +1265,8 @@ export default function App() {
       setSelectedId(recordId);
       setFocusedSegmentId(segmentId);
     }
+    // 跳过来是要看结果的，落在原文页；摘要仍在旁边一键可达。
+    if (segmentId || recordId) setDetailTab('timeline');
     setTab('conversations');
     const jump = planTabJump(mode);
     if (!jump.switched) return;
@@ -1486,7 +1493,7 @@ export default function App() {
         )}
 
         {tab === 'conversations' && (
-          <div className="animate-fade-up grid gap-5 lg:grid-cols-[280px_minmax(280px,0.95fr)_minmax(360px,1.15fr)]">
+          <div className="animate-fade-up grid gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
             <ConversationList
               records={records}
               selectedId={selectedId}
@@ -1496,19 +1503,70 @@ export default function App() {
               }}
               onDelete={handleDeleteConversation}
             />
-            <ConversationTimeline
-              record={selectedRecord}
-              redactEnabled={redactEnabled}
-              focusedSegmentId={focusedSegmentId}
-              onOpenGoodsList={() => openGoodsPanel(selectedRecord?.id)}
-            />
-            <SummaryViewer
-              record={selectedRecord}
-              summary={selectedSummary}
-              redactEnabled={redactEnabled}
-              onCitationClick={setFocusedSegmentId}
-              onAddTodo={handleAddTodo}
-            />
+            {/*
+              原文与摘要共用一栏、按需切换：三栏并排时中间与右侧都不锁高，
+              页面会被消息条数拉到好几屏，聊天区还比摘要区窄。
+              这里锁成视口高度，只让内容区自己滚，页面本身不再变长。
+            */}
+            <section
+              className={`${glassCardClass} flex ${PAGE_HEIGHT_CLASS} min-h-[420px] flex-col overflow-hidden p-0`}
+            >
+              <header className="flex items-center gap-2 border-b border-[#4F6BFF]/8 px-3 py-2">
+                <div className="flex items-center gap-0.5 rounded-xl bg-[#F1F3F9] p-0.5">
+                  {([
+                    { key: 'timeline', label: '原文', icon: MessagesSquare },
+                    { key: 'summary', label: '摘要', icon: Sparkles }
+                  ] as const).map((item) => {
+                    const Icon = item.icon;
+                    const active = detailTab === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => setDetailTab(item.key)}
+                        aria-pressed={active}
+                        className={`flex cursor-pointer items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-xs font-medium transition ${
+                          active
+                            ? 'bg-white text-[#4F46E5] shadow-sm'
+                            : 'text-[#6B7280] hover:text-[#374151]'
+                        }`}
+                      >
+                        <Icon size={13} /> {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="ml-auto hidden text-[11px] text-[#9CA3AF] sm:block">
+                  {detailTab === 'timeline'
+                    ? `${selectedRecord?.segments.length ?? 0} 条消息 · 按日期分段`
+                    : '结构化摘要与原文引用'}
+                </span>
+              </header>
+              <div className="min-h-0 flex-1 overflow-hidden">
+                {detailTab === 'timeline' ? (
+                  <ConversationTimeline
+                    embedded
+                    record={selectedRecord}
+                    redactEnabled={redactEnabled}
+                    focusedSegmentId={focusedSegmentId}
+                    onOpenGoodsList={() => openGoodsPanel(selectedRecord?.id)}
+                  />
+                ) : (
+                  <SummaryViewer
+                    embedded
+                    record={selectedRecord}
+                    summary={selectedSummary}
+                    redactEnabled={redactEnabled}
+                    onCitationClick={(segmentId) => {
+                      // 摘要里的引用要能落到原文：切回原文页并定位到那一条。
+                      setFocusedSegmentId(segmentId);
+                      setDetailTab('timeline');
+                    }}
+                    onAddTodo={handleAddTodo}
+                  />
+                )}
+              </div>
+            </section>
           </div>
         )}
 
@@ -1519,6 +1577,7 @@ export default function App() {
             onLocate={(conversationId, segmentId) => {
               setSelectedId(conversationId);
               setFocusedSegmentId(segmentId);
+              setDetailTab('timeline');
               setTab('conversations');
             }}
             onToast={setToast}
