@@ -36,7 +36,7 @@ import WechatBridgePanel from './components/WechatBridgePanel';
 import { onBridgeEvent, sendBridgeText, startBridge } from './services/wechatBridge';
 import { checkForUpdate } from './services/updateService';
 import { loadUpdatePreferences, markCheckedAt } from './services/updatePreferences';
-import { loadUiMode, saveUiMode, type UiMode } from './services/uiMode';
+import { loadUiMode, planTabJump, saveUiMode, type UiMode } from './services/uiMode';
 import {
   buildAgentTurns,
   createAgentConversation,
@@ -474,7 +474,7 @@ export default function App() {
     const focusId = added[0]?.id ?? merged[0]?.record.id;
     if (focusId) setSelectedId(focusId);
     setFocusedSegmentId(undefined);
-    setTab('conversations');
+    openConversations();
 
     for (const record of added) {
       void summarizeAndSync(record, true);
@@ -1109,9 +1109,7 @@ export default function App() {
   };
 
   const handleLocateTask = (conversationId: string, segmentId?: string) => {
-    setSelectedId(conversationId);
-    setFocusedSegmentId(segmentId);
-    setTab('conversations');
+    openConversations(conversationId, segmentId);
   };
 
   const handleSyncTasks = () => {
@@ -1249,6 +1247,25 @@ export default function App() {
     setMode('manual');
     saveUiMode('manual');
     setToast(`已切换到「自己操作」· ${TAB_LABELS[next]}`);
+  };
+
+  /**
+   * 跳到会话页并选中一条会话（可带片段）。
+   *
+   * 抓取窗口、任务卡、导入确认都从这里走。智能体模式下页签是隐藏的，只 setTab
+   * 用户看到的是「点了没反应」，所以统一按 planTabJump 一并切回「自己操作」。
+   */
+  const openConversations = (recordId?: string, segmentId?: string) => {
+    if (recordId) {
+      setSelectedId(recordId);
+      setFocusedSegmentId(segmentId);
+    }
+    setTab('conversations');
+    const jump = planTabJump(mode);
+    if (!jump.switched) return;
+    setMode(jump.mode);
+    saveUiMode(jump.mode);
+    setToast(`已切换到「自己操作」· ${TAB_LABELS.conversations}`);
   };
 
   const runAgentAction = async (action: AgentAction) => {
@@ -1634,11 +1651,7 @@ export default function App() {
         onImportPaths={importPathsForFetch}
         onOpenConversations={(recordId) => {
           setFetchOpen(false);
-          if (recordId) {
-            setSelectedId(recordId);
-            setFocusedSegmentId(undefined);
-          }
-          setTab('conversations');
+          openConversations(recordId);
         }}
       />
       {toast && (

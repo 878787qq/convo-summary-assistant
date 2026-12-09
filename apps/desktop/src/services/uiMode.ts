@@ -24,6 +24,18 @@ export function loadUiMode(): UiMode {
   }
 }
 
+/**
+ * 跳页时该怎么处理模式。
+ *
+ * 智能体模式下主区域渲染的是对话工作台，左侧页签整片隐藏；此时只改当前页签，
+ * 用户看不到任何变化（「去会话页查看结果」点了像没反应就是这个原因）。
+ * 所以凡是「跳到某个页面」都必须同时切回「自己操作」，并在真的切换时给一句提示。
+ */
+export function planTabJump(mode: UiMode): { mode: UiMode; switched: boolean } {
+  if (mode === 'manual') return { mode, switched: false };
+  return { mode: 'manual', switched: true };
+}
+
 export function saveUiMode(mode: UiMode): void {
   const store = storage();
   if (!store) return;
