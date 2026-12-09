@@ -47,13 +47,34 @@ def fail(code: str, message: str) -> None:
     sys.exit(0)
 
 
+def configured_model_dir() -> Optional[str]:
+    """读取 Rust 侧固化的配置（%APPDATA%/Convo Insight/asr-config.json）。
+
+    正常调用时 Rust 一定会传 --model-dir，这里是直接跑脚本时的兜底，
+    保证两条路径不会指向不同的模型目录。配置损坏按「未配置」处理。
+    """
+    roaming = os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA")
+    if not roaming:
+        return None
+    path = os.path.join(roaming, "Convo Insight", "asr-config.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            value = json.load(handle).get("modelDir")
+    except Exception:
+        return None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
 def resolve_model_dir(explicit: Optional[str], model: str) -> str:
-    """模型根目录：显式参数 > 环境变量 > %LOCALAPPDATA%/Convo Insight/asr/models。"""
+    """模型根目录：显式参数 > 配置 > 环境变量 > %LOCALAPPDATA%/Convo Insight/asr/models。"""
     if explicit:
         return explicit
+    configured = configured_model_dir()
+    if configured:
+        return configured
     env = os.environ.get("CONVO_ASR_MODEL_DIR")
-    if env:
-        return env
+    if env and env.strip():
+        return env.strip()
     local = os.environ.get("LOCALAPPDATA")
     if local:
         return os.path.join(local, "Convo Insight", "asr", "models")

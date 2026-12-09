@@ -17,10 +17,29 @@ export interface AsrEnvironment {
   ffmpeg: string;
   model: string;
   modelDir: string;
+  /** 当前目录来源：设置页固化 / 环境变量 / 默认。 */
+  modelDirSource?: AsrModelDirSource;
+  modelDirDefault?: string;
   depsReady: boolean;
   ffmpegReady: boolean;
   modelReady: boolean;
   ready: boolean;
+}
+
+export type AsrModelDirSource = 'config' | 'env' | 'default';
+
+/** 模型目录设置的落盘状态：配置写在 %APPDATA%/Convo Insight/asr-config.json。 */
+export interface AsrSettings {
+  modelDir: string;
+  defaultModelDir: string;
+  /** 设置页里固化的目录，空串表示没配过。 */
+  configuredDir: string;
+  /** 环境变量覆盖值，空串表示没有。 */
+  envOverride: string;
+  source: AsrModelDirSource;
+  configPath: string;
+  exists: boolean;
+  writable: boolean;
 }
 
 export interface AsrProgress {
@@ -71,6 +90,24 @@ export async function asrPrepareModel(model?: string): Promise<{
   return invoke('asr_prepare_model', { model: model ?? null });
 }
 
+/** 当前生效的模型目录及其来源（设置页固化 / 环境变量 / 默认）。 */
+export async function asrSettings(): Promise<AsrSettings> {
+  return invoke<AsrSettings>('asr_settings');
+}
+
+/**
+ * 把模型目录固化进配置文件。传空串或 null 表示恢复默认目录。
+ * 目录不存在会被创建，并做一次写入探测，只读目录当场报错。
+ */
+export async function asrSetModelDir(dir: string | null): Promise<AsrSettings> {
+  return invoke<AsrSettings>('asr_set_model_dir', { dir: dir && dir.trim() ? dir.trim() : null });
+}
+
+/** 在资源管理器里打开模型目录；目录不存在时先建出来。 */
+export async function openAsrModelDir(path: string): Promise<string> {
+  return invoke<string>('open_local_path', { path });
+}
+
 /** 把源音频转成 16 kHz 单声道 WAV；返回的是 staging 缓存路径。 */
 export async function asrPrepareAudio(path: string): Promise<AsrPreparedAudio> {
   return invoke('asr_prepare_audio', { path });
@@ -117,7 +154,13 @@ export function describeAsrError(error: unknown): string {
     ASR_CANCELLED: '已取消转写。',
     ASR_TIMEOUT: '转写超过 2 小时上限，已自动停止。',
     ASR_PROCESS_FAILED: '转写进程异常退出，请重试。',
-    ASR_INVALID_OUTPUT: '转写结果格式异常，已拒绝进入摘要。'
+    ASR_INVALID_OUTPUT: '转写结果格式异常，已拒绝进入摘要。',
+    ASR_DIR_EMPTY: '模型目录不能为空。要回到默认位置请点「恢复默认」。',
+    ASR_DIR_NOT_ABSOLUTE: '请填写完整的绝对路径，例如 D:\\ConvoData\\asr-models。',
+    ASR_DIR_IS_FILE: '这个路径是一个文件，模型目录需要填文件夹。',
+    ASR_DIR_MKDIR_FAILED: '无法创建这个目录，请检查盘符是否存在、是否有权限。',
+    ASR_DIR_NOT_WRITABLE: '这个目录不可写，模型下载会失败，请换一个目录。',
+    ASR_CONFIG_WRITE_FAILED: '配置保存失败，请检查用户配置目录是否可写。'
   };
   return messages[code] ?? raw;
 }

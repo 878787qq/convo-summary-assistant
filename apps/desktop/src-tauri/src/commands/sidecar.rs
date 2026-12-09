@@ -12,6 +12,7 @@
 //! 安全边界：音频只在本地处理；默认禁止 sidecar 联网下载模型，
 //! 下载只能由用户主动调用 `asr_prepare_model` 触发。
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::hash_map::DefaultHasher,
@@ -31,6 +32,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 const APP_FOLDER: &str = "Convo Insight";
 const ASR_FOLDER: &str = "asr";
+/// 模型目录等 ASR 偏好固化在这里，放在漫游目录随用户配置走。
+const ASR_CONFIG_FILE: &str = "asr-config.json";
 const DEFAULT_MODEL: &str = "large-v3-turbo";
 /// 前端监听的进度事件名。
 pub const ASR_PROGRESS_EVENT: &str = "asr-progress";
@@ -51,19 +54,95 @@ pub struct AsrState {
     inner: Arc<AsrLock>,
 }
 
+/// ASR 偏好配置：目前只有模型目录。字段全部可选，缺省即「用默认目录」。
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct AsrConfig {
+    #[serde(default, rename = "modelDir", skip_serializing_if = "Option::is_none")]
+    model_dir: Option<String>,
+}
+
 fn base_dir() -> Result<PathBuf, String> {
     let local = std::env::var_os("LOCALAPPDATA")
         .ok_or_else(|| "ENV_LOCALAPPDATA_MISSING".to_string())?;
     Ok(PathBuf::from(local).join(APP_FOLDER).join(ASR_FOLDER))
 }
 
-fn model_dir() -> Result<PathBuf, String> {
-    // 允许把模型放到非系统盘（C 盘空间紧张时尤其重要），与 Python 侧
-    // CONVO_ASR_MODEL_DIR 环境变量保持同一语义。
-    if let Ok(overridden) = std::env::var("CONVO_ASR_MODEL_DIR") {
-        return Ok(PathBuf::from(overridden));
+/// 配置文件：%APPDATA%/Convo Insight/asr-config.json（缺失时退回 LOCALAPPDATA）。
+/// 放在漫游目录，换机器或重装后偏好还在。
+fn config_path() -> Result<PathBuf, String> {
+    let roaming = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+        .ok_or_else(|| "ENV_APPDATA_MISSING".to_string())?;
+    Ok(roaming.join(APP_FOLDER).join(ASR_CONFIG_FILE))
+}
+
+/// 读配置失败一律降级为默认值：配置文件损坏不该让转写直接不可用。
+fn read_config() -> AsrConfig {
+    let Ok(path) = config_path() else {
+        return AsrConfig::default();
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return AsrConfig::default();
+    };
+    serde_json::from_str::<AsrConfig>(&raw).unwrap_or_default()
+}
+
+fn write_config(config: &AsrConfig) -> Result<(), String> {
+    let path = config_path()?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("ASR_CONFIG_MKDIR_FAILED: {:?}", error.kind()))?;
     }
+    let body = serde_json::to_string_pretty(config)
+        .map_err(|error| format!("ASR_CONFIG_ENCODE_FAILED: {}", error))?;
+    fs::write(&path, body).map_err(|error| format!("ASR_CONFIG_WRITE_FAILED: {:?}", error.kind()))?;
+    Ok(())
+}
+
+/// 设置页里固化下来的目录（非空才算数）。
+fn configured_model_dir() -> Option<PathBuf> {
+    read_config()
+        .model_dir
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// 环境变量覆盖，留给开发调试与脚本；优先级低于设置页。
+fn env_model_dir() -> Option<PathBuf> {
+    std::env::var("CONVO_ASR_MODEL_DIR")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn default_model_dir() -> Result<PathBuf, String> {
     Ok(base_dir()?.join("models"))
+}
+
+/// 生效的模型目录：设置页固化值 > 环境变量 > 默认目录。
+/// Rust 与 Python（transcribe.py 的 resolve_model_dir）保持同一语义，
+/// 这里算出来的路径会通过 `--model-dir` 显式传给 sidecar。
+fn model_dir() -> Result<PathBuf, String> {
+    if let Some(configured) = configured_model_dir() {
+        return Ok(configured);
+    }
+    if let Some(overridden) = env_model_dir() {
+        return Ok(overridden);
+    }
+    default_model_dir()
+}
+
+fn model_dir_source() -> &'static str {
+    if configured_model_dir().is_some() {
+        "config"
+    } else if env_model_dir().is_some() {
+        "env"
+    } else {
+        "default"
+    }
 }
 
 fn staging_dir() -> Result<PathBuf, String> {
@@ -71,6 +150,98 @@ fn staging_dir() -> Result<PathBuf, String> {
         return Ok(PathBuf::from(overridden));
     }
     Ok(base_dir()?.join("staging"))
+}
+
+/// 建目录并写一个探针文件：1.6 GB 模型下载到一半才发现目录只读，体验太差。
+fn ensure_writable(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|error| format!("ASR_DIR_MKDIR_FAILED: {:?}", error.kind()))?;
+    let probe = dir.join(".convo-asr-write-probe");
+    fs::write(&probe, b"ok").map_err(|error| format!("ASR_DIR_NOT_WRITABLE: {:?}", error.kind()))?;
+    let _ = fs::remove_file(&probe);
+    Ok(())
+}
+
+fn normalize_model_dir(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+    if trimmed.is_empty() {
+        return Err("ASR_DIR_EMPTY: 请填写模型目录".into());
+    }
+    let candidate = PathBuf::from(trimmed);
+    if !candidate.is_absolute() {
+        return Err("ASR_DIR_NOT_ABSOLUTE: 请填写完整路径，例如 D:\\ConvoData\\asr-models".into());
+    }
+    if candidate.is_file() {
+        return Err("ASR_DIR_IS_FILE: 这个路径是文件，需要填目录".into());
+    }
+    ensure_writable(&candidate)?;
+    Ok(candidate)
+}
+
+fn same_dir(left: &Path, right: &Path) -> bool {
+    let normalize = |path: &Path| {
+        fs::canonicalize(path)
+            .unwrap_or_else(|_| path.to_path_buf())
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase()
+    };
+    normalize(left) == normalize(right)
+}
+
+fn settings_value() -> Result<Value, String> {
+    let models = model_dir()?;
+    let default = default_model_dir()?;
+    let exists = models.is_dir();
+    let writable = if exists {
+        let probe = models.join(".convo-asr-write-probe");
+        let ok = fs::write(&probe, b"ok").is_ok();
+        let _ = fs::remove_file(&probe);
+        ok
+    } else {
+        false
+    };
+    Ok(json!({
+        "modelDir": models.to_string_lossy(),
+        "defaultModelDir": default.to_string_lossy(),
+        "configuredDir": configured_model_dir()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        "envOverride": env_model_dir()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        "source": model_dir_source(),
+        "configPath": config_path()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        "exists": exists,
+        "writable": writable
+    }))
+}
+
+/// 读当前生效的模型目录与来源，供设置界面回显。
+#[tauri::command]
+pub fn asr_settings() -> Result<Value, String> {
+    settings_value()
+}
+
+/// 把模型目录固化进配置文件；传空值表示恢复默认（直接删掉这一项）。
+#[tauri::command]
+pub fn asr_set_model_dir(dir: Option<String>) -> Result<Value, String> {
+    let mut config = read_config();
+    match dir.as_deref().map(str::trim).unwrap_or("") {
+        "" => config.model_dir = None,
+        raw => {
+            let resolved = normalize_model_dir(raw)?;
+            if same_dir(&resolved, &default_model_dir()?) {
+                // 与默认目录等价就不写死路径，避免以后默认目录调整时跟着失效。
+                config.model_dir = None;
+            } else {
+                config.model_dir = Some(resolved.to_string_lossy().into_owned());
+            }
+        }
+    }
+    write_config(&config)?;
+    settings_value()
 }
 
 /// 兼容开发态与打包态；也可通过环境变量显式指定（仅开发用）。
@@ -403,6 +574,10 @@ pub fn asr_environment(app: AppHandle) -> Result<Value, String> {
         "ffmpeg": ffmpeg.as_ref().map(|p| p.to_string_lossy()).unwrap_or_default(),
         "model": DEFAULT_MODEL,
         "modelDir": models.to_string_lossy(),
+        "modelDirSource": model_dir_source(),
+        "modelDirDefault": default_model_dir()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         "depsReady": deps,
         "ffmpegReady": ffmpeg.is_some(),
         "modelReady": model_ready,

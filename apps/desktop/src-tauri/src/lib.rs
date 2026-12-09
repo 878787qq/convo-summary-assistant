@@ -41,6 +41,8 @@ pub fn run() {
             commands::sidecar::asr_prepare_audio,
             commands::sidecar::asr_cancel,
             commands::sidecar::asr_clean_temp,
+            commands::sidecar::asr_settings,
+            commands::sidecar::asr_set_model_dir,
             commands::wechat_export::wechat_export_environment,
             commands::wechat_export::wechat_export_prepare,
             commands::wechat_export::wechat_export_accounts,

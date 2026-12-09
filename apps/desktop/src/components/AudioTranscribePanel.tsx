@@ -4,8 +4,11 @@ import {
   CheckCircle2,
   Download,
   FileAudio,
+  FolderOpen,
   Loader2,
   Mic2,
+  RotateCcw,
+  Save,
   Trash2
 } from 'lucide-react';
 import { glassCardClass, ghostButtonClass, inputClass, primaryButtonClass } from '@convo/ui';
@@ -14,15 +17,19 @@ import {
   asrEnvironment,
   asrPrepareAudio as prepareAudio,
   asrPrepareModel,
+  asrSetModelDir,
+  asrSettings,
   cancelAsr,
   cleanAsrTemp,
   describeAsrError,
   formatAsrTime,
   onAsrProgress,
+  openAsrModelDir,
   runAsr,
   type AsrEnvironment,
   type AsrProgress,
-  type AsrSegment
+  type AsrSegment,
+  type AsrSettings
 } from '../services/asrService';
 import { isDesktopRuntime } from '../services/wechatExport';
 
@@ -43,6 +50,9 @@ export default function AudioTranscribePanel({ onImport }: AudioTranscribePanelP
   const [consent, setConsent] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [settings, setSettings] = useState<AsrSettings | null>(null);
+  const [dirDraft, setDirDraft] = useState('');
+  const [savingDir, setSavingDir] = useState(false);
   const desktop = isDesktopRuntime();
 
   useEffect(() => {
@@ -54,6 +64,15 @@ export default function AudioTranscribePanel({ onImport }: AudioTranscribePanelP
       })
       .catch(() => {
         // 环境探测失败不阻塞输入，点击转写时会再次给出明确错误。
+      });
+    void asrSettings()
+      .then((value) => {
+        if (!alive) return;
+        setSettings(value);
+        setDirDraft(value.modelDir);
+      })
+      .catch(() => {
+        // 配置读取失败按默认目录处理，不影响转写。
       });
     let unlisten: (() => void) | undefined;
     void onAsrProgress((value) => {
@@ -132,6 +151,54 @@ export default function AudioTranscribePanel({ onImport }: AudioTranscribePanelP
     }
   };
 
+  const applySettings = (next: AsrSettings) => {
+    setSettings(next);
+    setDirDraft(next.modelDir);
+  };
+
+  const saveDir = async () => {
+    setSavingDir(true);
+    setError('');
+    setNotice('');
+    try {
+      const next = await asrSetModelDir(dirDraft);
+      applySettings(next);
+      setEnv(await asrEnvironment());
+      setNotice(
+        `模型目录已保存：${next.modelDir}。这个目录里没有模型的话，请点「下载模型」，或把已有模型复制过来。`
+      );
+    } catch (cause) {
+      setError(describeAsrError(cause));
+    } finally {
+      setSavingDir(false);
+    }
+  };
+
+  const resetDir = async () => {
+    setSavingDir(true);
+    setError('');
+    setNotice('');
+    try {
+      const next = await asrSetModelDir(null);
+      applySettings(next);
+      setEnv(await asrEnvironment());
+      setNotice(`已恢复默认模型目录：${next.modelDir}`);
+    } catch (cause) {
+      setError(describeAsrError(cause));
+    } finally {
+      setSavingDir(false);
+    }
+  };
+
+  const openDir = async () => {
+    setError('');
+    try {
+      await openAsrModelDir(settings?.modelDir ?? '');
+    } catch {
+      setError('这个目录还不存在，先保存目录或下载模型后再打开。');
+    }
+  };
+
   const clearCache = async () => {
     try {
       const result = await cleanAsrTemp();
@@ -167,6 +234,14 @@ export default function AudioTranscribePanel({ onImport }: AudioTranscribePanelP
   if (env && !env.ffmpegReady) missing.push('ffmpeg');
   if (env && !env.depsReady) missing.push('Python 依赖');
   if (env && !env.modelReady) missing.push('模型');
+
+  const sourceLabel = !settings
+    ? ''
+    : settings.source === 'config'
+      ? '已自定义'
+      : settings.source === 'env'
+        ? '环境变量指定'
+        : '默认位置';
 
   const percent = progress && progress.phase === 'transcribing'
     ? Math.max(0, Math.min(100, progress.percent))
@@ -213,6 +288,58 @@ export default function AudioTranscribePanel({ onImport }: AudioTranscribePanelP
             </button>
           )}
         </div>
+      )}
+
+      {settings && (
+        <details className="mt-3 rounded-xl border border-[#E5E7EB] bg-white/60 px-3 py-2">
+          <summary className="flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#6B7280]">
+            <span className="font-medium text-[#374151]">模型目录</span>
+            <span className="break-all font-mono text-[10px] text-[#9CA3AF]">{settings.modelDir}</span>
+            <span className="rounded-full bg-[#4F6BFF]/10 px-1.5 py-0.5 text-[10px] text-[#4F6BFF]">
+              {sourceLabel}
+            </span>
+            {settings.exists && !settings.writable && (
+              <span className="rounded-full bg-[#B91C1C]/10 px-1.5 py-0.5 text-[10px] text-[#B91C1C]">
+                不可写
+              </span>
+            )}
+          </summary>
+          <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+            <input
+              className={`${inputClass} flex-1 text-xs`}
+              value={dirDraft}
+              onChange={(event) => setDirDraft(event.target.value)}
+              placeholder={settings.defaultModelDir}
+              aria-label="模型存放目录"
+              disabled={savingDir || busy}
+            />
+            <button
+              type="button"
+              className={ghostButtonClass}
+              onClick={() => void saveDir()}
+              disabled={savingDir || busy || !dirDraft.trim()}
+            >
+              {savingDir ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+              保存并检测
+            </button>
+            <button
+              type="button"
+              className={ghostButtonClass}
+              onClick={() => void resetDir()}
+              disabled={savingDir || busy || settings.source !== 'config'}
+              title={settings.source === 'config' ? '回到默认目录' : '当前已是默认目录'}
+            >
+              <RotateCcw size={14} /> 恢复默认
+            </button>
+            <button type="button" className={ghostButtonClass} onClick={() => void openDir()}>
+              <FolderOpen size={14} /> 打开
+            </button>
+          </div>
+          <p className="mt-2 text-[11px] leading-5 text-[#9CA3AF]">
+            目录会写进本机配置文件，重启后仍生效，不用再改环境变量。换目录后旧目录里的模型不会自动搬走：要么在新目录重新下载，要么把整个 models 文件夹复制过去。
+            {settings.source === 'env' && ' 当前被环境变量 CONVO_ASR_MODEL_DIR 覆盖，保存后会以这里为准。'}
+          </p>
+        </details>
       )}
 
       <div className="mt-3 flex flex-col gap-2 sm:flex-row">

@@ -78,7 +78,7 @@ P1 起在导入页提供「录音文件转写」面板：用户把手机录音�
 - 引擎：faster-whisper，INT8、默认 CPU，复用 `sidecars/asr/transcribe.py`。
 - 默认模型：`large-v3-turbo`（约 1.6 GB）。P0 只提供这一种，避免配置面过多。
 - 模型分发：**不随安装包内置**。安装包已 66 MB，再塞模型会让下载体积失控。首次使用时用户主动触发下载到 `%LOCALAPPDATA%/Convo Insight/asr/models/`，下载前显示体积与来源；也支持手动放置模型后离线使用。
-- 模型目录可换盘：Rust 与 Python 都认 `CONVO_ASR_MODEL_DIR` 环境变量，指向自定义目录后两边一致。C 盘紧张时（实测只剩 634 MB 时 1.6 GB 模型下载必失败）把模型放到 D 盘即可，无需改代码。
+- 模型目录可换盘（**已固化到配置**）：录音转写面板里「模型目录」可直接改，保存后写入 `%APPDATA%/Convo Insight/asr-config.json`（`{"modelDir": "D:\\ConvoData\\asr-models"}`），Rust 与 Python 两侧都读这份配置，重启仍生效。优先级：**设置页配置 > `CONVO_ASR_MODEL_DIR` 环境变量 > 默认目录**。C 盘紧张时（实测只剩 634 MB 时 1.6 GB 模型下载必失败）在界面上把目录指到 D 盘即可，不必再配环境变量。保存时会建目录并做写入探测，只读目录当场报 `ASR_DIR_NOT_WRITABLE`；换目录后旧目录的模型不会自动搬走，需重新下载或手工复制 `models` 文件夹。
 - 模型不可用时的行为（P0 已修）：旧的 `mock_segments()` 已删除。sidecar 现在只输出两种结果——`status: ok` 带真实片段，或 `status: error` 带 `ASR_MODEL_MISSING` / `ASR_DEPENDENCY_MISSING` / `ASR_AUDIO_MISSING` / `ASR_TRANSCRIBE_FAILED`。默认禁止联网下载，只有 `asr_prepare_model` 命令在用户确认后才下载。Rust 侧 `parse_sidecar_output` 会把任何无 `status: ok` 的输出判为错误，**占位文本进不了摘要**。
 - 环境复用：`%LOCALAPPDATA%/Convo Insight/asr/venv` 独立 venv，基础解释器复用随包 Python 3.11.9（`resources/wechat-export/python/python.exe`），与微信导出环境互不污染。
 - **依赖版本坑（2026-12-08 实测）**：`sidecars/asr/requirements.txt` 必须用 `faster-whisper==1.2.1`。1.0.3 的内置模型表里没有 `large-v3-turbo`，会误报「模型不存在」；且 1.x 的 `utils.py` 直接 `import requests` 却未声明该依赖，requirements 必须显式加 `requests>=2.31`。turbo 的 HF repo 是 `mobiuslabsgmbh/faster-whisper-large-v3-turbo`（不是 Systran），代码已从 `_MODELS` 动态读取，不要写死 owner。国内下载需 `HF_ENDPOINT=https://hf-mirror.com` 或用户手动放置模型。
@@ -147,7 +147,7 @@ P1 已把假的轮流标注换成**基于停顿的启发式分段**（`assign_sp
 
 ## 7. 主要风险
 
-- **模型体积与下载**：large-v3-turbo 约 1.6 GB，首次使用体验受影响；国内需 HF 镜像，C 盘空间紧张时用 `CONVO_ASR_MODEL_DIR` 换盘。下载由用户主动触发，不自动联网。
+- **模型体积与下载**：large-v3-turbo 约 1.6 GB，首次使用体验受影响；国内需 HF 镜像，C 盘空间紧张时在「模型目录」里换盘（写入 `asr-config.json`）。下载由用户主动触发，不自动联网。
 - **CPU 速度**：纯 CPU int8 转写 1 小时音频可能需要数十分钟，必须给进度和后台任务能力，不能卡 UI。
 - **说话人标签准确性**：启发式分段只能做辅助，不能冒充身份识别，界面文案要如实。
 - **微信桥接协议限制**：语音消息能力未经验证；若不支持，P2 直接取消，不影响 P0/P1。
