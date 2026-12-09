@@ -439,15 +439,19 @@ def private_output_folder(folder: Path) -> None:
     """只调整新建产物目录的权限，拒绝覆盖已经存在的目录。"""
     folder.mkdir(parents=True, mode=0o700, exist_ok=False)
     if sys.platform == "win32":
+        # whoami / icacls 都是控制台程序：软件用无窗口方式启动 Python，
+        # 子进程默认会新建一个控制台窗口，抓取时就会闪黑框。必须显式隐藏。
+        no_window = 0x08000000  # CREATE_NO_WINDOW
         identity = subprocess.run(
             ["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, check=True,
+            creationflags=no_window,
         ).stdout.decode("utf-8", errors="replace")
         sid = list(csv.reader(identity.splitlines()))[0][-1].strip()
         if not re.fullmatch(r"S-1-[0-9-]+", sid):
             raise RuntimeError("无法取得当前用户的 Windows SID；尚未写入聊天文件")
         permissions = subprocess.run(
             ["icacls", str(folder), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"],
-            capture_output=True,
+            capture_output=True, creationflags=no_window,
         )
         if permissions.returncode:
             raise RuntimeError("无法限定导出目录访问权限；尚未写入聊天文件")

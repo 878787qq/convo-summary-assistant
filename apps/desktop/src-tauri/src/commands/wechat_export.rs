@@ -244,6 +244,25 @@ fn paths(app: &AppHandle) -> Result<Paths, String> {
     })
 }
 
+/// 调 `where.exe` 查可执行文件位置，返回标准输出。
+///
+/// `where.exe` 是控制台程序：GUI 主进程直接 `output()` 启动它，Windows 会为它
+/// 新建一个控制台窗口（黑框一闪）。必须带 CREATE_NO_WINDOW。
+#[cfg(windows)]
+fn where_listing(name: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let mut command = Command::new("where");
+    command
+        .arg(name)
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 /// 所有子进程统一：不弹控制台窗口、UTF-8、禁止写字节码、禁止用户 site、禁止 pip 联网。
 fn new_command(program: &Path) -> Command {
     let mut command = Command::new(program);
@@ -417,8 +436,8 @@ fn resolve_base_python(resources: &Path) -> Result<(PathBuf, String), String> {
     }
     #[cfg(windows)]
     {
-        if let Ok(out) = Command::new("where").arg("python.exe").output() {
-            for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some(listing) = where_listing("python.exe") {
+            for line in listing.lines() {
                 let candidate = PathBuf::from(line.trim());
                 if candidate.is_file() && runtime_ok(&candidate) {
                     return Ok((candidate, "system-dev-fallback".into()));

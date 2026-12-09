@@ -301,8 +301,8 @@ fn ffmpeg_path(app: &AppHandle) -> Result<PathBuf, String> {
         }
     }
     #[cfg(windows)]
-    if let Ok(output) = Command::new("where").arg("ffmpeg.exe").output() {
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
+    if let Some(listing) = where_listing("ffmpeg.exe") {
+        for line in listing.lines() {
             let candidate = PathBuf::from(line.trim());
             if candidate.is_file() {
                 candidates.push(candidate);
@@ -343,8 +343,8 @@ fn python_candidates(app: &AppHandle) -> Vec<PathBuf> {
         );
     }
     #[cfg(windows)]
-    if let Ok(output) = Command::new("where").arg("python.exe").output() {
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
+    if let Some(listing) = where_listing("python.exe") {
+        for line in listing.lines() {
             let candidate = PathBuf::from(line.trim());
             if candidate.is_file() {
                 out.push(candidate);
@@ -359,6 +359,26 @@ fn resolve_python(app: &AppHandle) -> Result<PathBuf, String> {
         .into_iter()
         .find(|candidate| candidate.is_file())
         .ok_or_else(|| "ASR_PYTHON_MISSING: 未找到可用的 Python 解释器".into())
+}
+
+/// 调 `where.exe` 查可执行文件位置，返回标准输出。
+///
+/// `where.exe` 是控制台程序：GUI 主进程直接 `output()` 启动它，Windows 会为它
+/// 新建一个控制台窗口，用户看到的就是黑框一闪（语音转写首次探测 ffmpeg/python
+/// 时最容易撞上）。必须带 CREATE_NO_WINDOW 把它藏起来。
+#[cfg(windows)]
+fn where_listing(name: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let mut command = Command::new("where");
+    command
+        .arg(name)
+        .stdin(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn new_command(program: &Path) -> Command {
