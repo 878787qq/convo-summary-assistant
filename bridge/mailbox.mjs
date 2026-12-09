@@ -71,13 +71,15 @@ export function normalizeOutboxEntry(raw) {
 }
 
 /**
- * 配额用完、窗口过期这类错误，用户回一句就能继续。
+ * 配额用完、窗口过期、还没登录，这类错误用户回一句或扫一次码就能继续。
  *
  * 归档成 failed 就再也发不出去了，所以必须和「文件不存在」「格式错误」区分开。
+ * 「还没有登录」尤其不能当终态：桥接进程启动时可能还没读回账号，或者用户正要扫码，
+ * 归档掉等于把这条通知直接丢了。
  */
 export function isRetryableSendError(error) {
   const text = error instanceof Error ? error.message : String(error ?? '');
-  return /回复窗口|已经用完|会话已过期|stale|token/i.test(text);
+  return /回复窗口|已经用完|会话已过期|stale|token|还没有登录|未登录|请先扫码/i.test(text);
 }
 
 const exists = async (path) => {

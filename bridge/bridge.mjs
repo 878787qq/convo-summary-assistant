@@ -339,8 +339,10 @@ async function startMonitor(account) {
         // 令牌过期只可能是重新扫码这一条路，留着旧账号会让下次启动继续用坏令牌。
         runtime.account = undefined
         runtime.lastError = '登录已过期，请重新扫码'
-        void store.update((next) => {
-          delete next.accounts[account.accountId]
+        // 必须走 forgetAccount：直接 update 删账号会被写入守卫当成「误抹」拒绝，
+        // 而且拒绝前缓存已经改过，后续 loadAccount() 会报「还没有登录」。
+        void store.forgetAccount(account.accountId).catch((error) => {
+          log(`清理过期账号失败：${describe(error)}`)
         })
       }
       void emitStatus()
@@ -572,11 +574,8 @@ async function logout() {
   runtime.monitoring = false
   runtime.account = undefined
   if (account !== undefined) {
-    await store.update((state) => {
-      delete state.accounts[account.accountId]
-      delete state.syncBufs[account.accountId]
-      delete state.contextTokens[account.accountId]
-    })
+    // 同 onStop：删账号是「声明过的删除」，只有 forgetAccount 能通过写入守卫。
+    await store.forgetAccount(account.accountId)
   }
   await writeBridge({ peerId: '' })
   void emitStatus()

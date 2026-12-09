@@ -183,7 +183,16 @@ export class ChannelMonitor {
       // batch instead of losing it.
       if (response.get_updates_buf) {
         this.#syncBuf = response.get_updates_buf
-        await this.#options.onSyncBuf?.(this.#syncBuf)
+        try {
+          await this.#options.onSyncBuf?.(this.#syncBuf)
+        } catch (error) {
+          /*
+           * 游标落盘失败不该停掉整条通道。以前这里是裸 await：状态文件被占用一次，
+           * run() 就直接抛出、轮询永久停止，而内存里的游标其实已经前进——最坏只是
+           * 重启后重放一批消息，比「从此一条消息都收不到」轻得多。
+           */
+          this.#options.onError?.(error)
+        }
       }
 
       for (const raw of response.msgs ?? []) {

@@ -96,6 +96,14 @@
 - **发送报 `prepare failed`**：窗口没开或额度用完——在微信里给机器人发一句话。
 - **登录态存哪**：`%APPDATA%\Convo Insight\wechat\`（`state.json` 存令牌与游标，
   `bridge.json` 记录最近一次对话对象，`qr.png` 是当前二维码）。
+- **症状：界面显示已登录，但手机发消息电脑毫无反应，回件全部堆在 `outbox\`**。
+  2026-12-09 踩过一次：状态文件被占用导致一次写入失败后，写入链把 rejected promise
+  一直带着，此后每次 `update()` 都跳过落盘直接抛旧错误；长轮询的 `onSyncBuf` 裸 await
+  被抛出，整条通道直接退出，而缓存里账号还可能被「删账号」的写入守卫误删。
+  现在的处理：写失败回滚内存状态、写入链失败后不焊死、`onSyncBuf` 失败只上报不终止、
+  删账号统一走 `forgetAccount`、「还没登录」算可重试（不归档成 failed）。
+  排障时先看 `state.json` 的 mtime 是否停在很久以前，以及目录里有没有 `*.tmp` 残骸；
+  再跑 `node bridge/state.check.mjs` 确认写入链是健康的。
 - **联调**：`node bridge/smoke.mjs --text "测试" --watch 60`，日志写在 `bridge/smoke.log`。
 
 ## 七、文件信箱（把消息转给定时任务）
@@ -157,4 +165,7 @@
 ### 自检
 
 `node bridge/mailbox.check.mjs`：用假发送器把投递、认领、回件、发送、归档
-和三条坏路径（坏格式、写到一半、配额用完）跑一遍，20 项断言。
+和三条坏路径（坏格式、写到一半、配额用完）跑一遍，21 项断言。
+
+`node bridge/state.check.mjs`：钉住状态文件的写入语义——写失败后链能恢复、
+写失败回滚内存、`forgetAccount` 才允许删账号、失败不留 `.tmp` 残骸、读失败可重试。

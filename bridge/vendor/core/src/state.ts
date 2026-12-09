@@ -596,7 +596,17 @@ export class StateStore {
     // state and cache it, silently discarding everything already on disk — which is
     // how a concurrent update could wipe accounts that had been seeded or adopted.
     this.#loading ??= this.#load()
-    return await this.#loading
+    try {
+      return await this.#loading
+    } catch (error) {
+      /*
+       * 读失败不能被缓存下来。`#loading` 一直留着那个 rejected promise 的话，之后每次
+       * read() 都立刻重放同一个错误：文件只是被占用了一下，进程却从此再也读不到状态。
+       * 清空后下一次 read() 会重新走 #readStateFile 的重试。
+       */
+      this.#loading = undefined
+      throw error
+    }
   }
 
   /** Load from disk once, caching the result. Only called through {@link read}. */
@@ -674,10 +684,27 @@ export class StateStore {
    */
   async update(mutate: (state: ChannelState) => void): Promise<void> {
     const state = await this.read()
+    /*
+     * 先留一份快照。守卫是在 #persist 里做的，而 mutate 已经就地改过缓存：
+     * 一次「删账号」的写入被拒之后，磁盘上账号还在、内存里却没了，之后所有
+     * loadAccount() 都会报「还没有登录微信」，直到进程重启。写失败必须能还原。
+     */
+    const snapshot = structuredClone(state)
     mutate(state)
-    // Chain writes so two concurrent updates cannot interleave their renames.
-    this.#writeChain = this.#writeChain.then(() => this.#persist(state))
-    await this.#writeChain
+    /*
+     * 链上一条失败不能把整条链焊死。之前直接把 rejected promise 赋回 #writeChain，
+     * 之后每次 update() 都会跳过 #persist 直接抛旧错误——状态从此再也不落盘，
+     * 长轮询游标、context_token、配额全部停在失败那一刻，表现为「收不到消息、
+     * 发不出去、扫码登录后重启又变未登录」。
+     */
+    const run = this.#writeChain.then(() => this.#persist(state))
+    this.#writeChain = run.catch(() => {})
+    try {
+      await run
+    } catch (error) {
+      restoreInPlace(state, snapshot)
+      throw error
+    }
   }
 
   /** Drop every artifact for one account. Used when a token goes stale. */
@@ -685,19 +712,23 @@ export class StateStore {
     // Marked as deliberate: without this the write guard would read the removal of
     // this account as the exact accident it exists to prevent.
     this.#forgottenAccounts.add(accountId)
-    await this.update((state) => {
-      delete state.accounts[accountId]
-      delete state.syncBufs[accountId]
-      delete state.contextTokens[accountId]
-      if (state.sessionLists !== undefined) delete state.sessionLists[accountId]
-      // A position is only meaningful for a conversation that can still be reached, and the
-      // conversations go with the account.
-      if (state.browsing !== undefined) delete state.browsing[accountId]
-      for (const [key, binding] of Object.entries(state.bindings)) {
-        if (binding.accountId === accountId) delete state.bindings[key]
-      }
-    })
-    this.#forgottenAccounts.delete(accountId)
+    try {
+      await this.update((state) => {
+        delete state.accounts[accountId]
+        delete state.syncBufs[accountId]
+        delete state.contextTokens[accountId]
+        if (state.sessionLists !== undefined) delete state.sessionLists[accountId]
+        // A position is only meaningful for a conversation that can still be reached, and the
+        // conversations go with the account.
+        if (state.browsing !== undefined) delete state.browsing[accountId]
+        for (const [key, binding] of Object.entries(state.bindings)) {
+          if (binding.accountId === accountId) delete state.bindings[key]
+        }
+      })
+    } finally {
+      // 写失败时 update 会抛，标记必须一起撤掉，否则这个账号以后被删就再也没人拦。
+      this.#forgottenAccounts.delete(accountId)
+    }
   }
 
   async #persist(state: ChannelState): Promise<void> {
@@ -715,16 +746,37 @@ export class StateStore {
 
     await mkdir(dirname(this.file), { recursive: true })
     const temp = `${this.file}.${process.pid}.tmp`
-    // mode 0600: the file holds a bearer token that grants full bot access.
-    await writeFile(temp, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf-8', mode: 0o600 })
     try {
+      // mode 0600: the file holds a bearer token that grants full bot access.
+      await writeFile(temp, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf-8', mode: 0o600 })
       await rename(temp, this.file)
     } catch (error) {
-      await rm(temp, { force: true })
+      /*
+       * 写失败也要清理。Windows 上被占用或磁盘满时会留下一个 0 字节的 .tmp，
+       * 之前只有 rename 失败才删，writeFile 失败留下的残骸会一直躺着，
+       * 下次排查的人会把它当成「刚写过一次」。
+       */
+      await rm(temp, { force: true }).catch(() => {})
       throw error
     }
     this.#knownAccounts = next
   }
+}
+
+/**
+ * Put a state object back to a snapshot *in place*.
+ *
+ * The object identity matters: callers hold the object returned by {@link StateStore.read}
+ * and mutate it directly, so replacing `#cache` with a clone would leave them writing into
+ * a detached copy. Restoring field by field keeps every existing reference valid.
+ */
+function restoreInPlace(target: ChannelState, snapshot: ChannelState): void {
+  const live = target as unknown as Record<string, unknown>
+  const saved = snapshot as unknown as Record<string, unknown>
+  for (const key of Object.keys(live)) {
+    if (!(key in saved)) delete live[key]
+  }
+  Object.assign(live, saved)
 }
 
 /** Coerce a possibly-foreign object into a well-formed state. */

@@ -53,6 +53,8 @@ async function main() {
   check('空条目被拒绝', normalizeOutboxEntry({}) === null)
   check('数组被拒绝', normalizeOutboxEntry([]) === null)
   check('配额错误算可重试', isRetryableSendError(new Error('本次回复窗口的 10 条已经用完')))
+  // 「还没登录」是暂时状态（进程刚起没读回账号，或用户正要扫码），归档掉就等于丢消息。
+  check('未登录算可重试', isRetryableSendError(new Error('还没有登录微信，请先扫码')))
   check('普通错误不重试', isRetryableSendError(new Error('文件不存在')) === false)
 
   // 落盘与投递
