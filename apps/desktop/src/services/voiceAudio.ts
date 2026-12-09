@@ -78,15 +78,21 @@ export function pcmToWav(pcm: Uint8Array, sampleRate: number, channels = 1, bits
   return new Uint8Array(buffer);
 }
 
-/** 微信导出的 SILK 偶尔带 1 字节 0x02 前缀，解码器不认，先剥掉。 */
-function stripSilkPrefix(bytes: Uint8Array): Uint8Array {
-  if (bytes.length > 10) {
-    const head = String.fromCharCode(...bytes.subarray(0, 9));
-    if (head === '#!SILK_V3') return bytes;
-    const shifted = String.fromCharCode(...bytes.subarray(1, 10));
-    if (shifted === '#!SILK_V3') return bytes.subarray(1);
-  }
-  return bytes;
+/**
+ * 微信语音的 SILK v3 头是 `\x02#!SILK_V3`。
+ *
+ * 别再"剥 0x02 前缀"：那个 0x02 是 SILK v3 容器规范的头部长度标记，不是多余字节。
+ * silk-wasm 把整段字节直接交给腾讯官方解码器，剥掉后必报 silk decoding failure；
+ * 它自己的 getDuration 也是 `getUint8(0) === 2 ? 10 : 9` 这样两种都认。
+ * 这个常量只用于在导入侧识别，前端解码时字节一律原样透传。
+ */
+const SILK_V3_MAGIC = '#!SILK_V3';
+
+/** 是不是 SILK v3 流（带或不带 0x02 头都算）。 */
+export function isSilkBytes(bytes: Uint8Array): boolean {
+  if (bytes.length < 10) return false;
+  if (String.fromCharCode(...bytes.subarray(0, 9)) === SILK_V3_MAGIC) return true;
+  return String.fromCharCode(...bytes.subarray(1, 10)) === SILK_V3_MAGIC;
 }
 
 export interface DecodedVoice {
@@ -107,8 +113,9 @@ export function decodeSilkVoice(attachment: MediaAttachment, dataUrl: string): P
   const cached = decodedCache.get(attachment.id);
   if (cached) return cached;
   const task = (async () => {
-    const raw = dataUrlToBytes(dataUrl);
-    const silk = stripSilkPrefix(raw);
+    // 字节原样交给解码器：0x02 头必须保留，剥掉会解码失败。
+    const silk = dataUrlToBytes(dataUrl);
+    if (!isSilkBytes(silk)) throw new Error('VOICE_NOT_SILK: 语音内容不是 SILK v3 流');
     let durationMs = 0;
     try {
       durationMs = getDuration(silk, 20);
@@ -141,7 +148,8 @@ export function releaseVoiceCache(): void {
  * 帧头、几乎不耗 CPU；等用户点播放才做 PCM 解码。
  */
 export function readSilkDuration(dataUrl: string): number {
-  const silk = stripSilkPrefix(dataUrlToBytes(dataUrl));
+  const silk = dataUrlToBytes(dataUrl);
+  if (!isSilkBytes(silk)) return 0;
   return getDuration(silk, 20);
 }
 

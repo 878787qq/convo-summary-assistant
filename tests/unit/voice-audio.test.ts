@@ -3,6 +3,7 @@ import {
   bytesToBase64,
   dataUrlToBytes,
   formatVoiceDuration,
+  isSilkBytes,
   isSilkVoice,
   isVoiceAttachment,
   pcmToWav
@@ -66,5 +67,22 @@ describe('微信语音解码的纯函数', () => {
     expect(isSilkVoice(attachment({ mime: 'audio/mpeg', format: 'mp3', fileName: 'a.mp3' }))).toBe(false);
     // 有些导出只留下扩展名，格式字段为空
     expect(isSilkVoice(attachment({ mime: '', format: undefined, fileName: 'voice.silk' }))).toBe(true);
+  });
+
+  it('SILK 头带 0x02 也合法：那是容器标记，不能当多余字节剥掉', () => {
+    const body = new Uint8Array(64);
+    const magic = '#!SILK_V3';
+    const plain = new Uint8Array(9 + body.length);
+    for (let i = 0; i < magic.length; i += 1) plain[i] = magic.charCodeAt(i);
+    const prefixed = new Uint8Array(1 + plain.length);
+    prefixed[0] = 0x02;
+    prefixed.set(plain, 1);
+
+    expect(isSilkBytes(plain)).toBe(true);
+    expect(isSilkBytes(prefixed)).toBe(true);
+    // 剥掉 0x02 的头是同一段字节，但解码器不认——所以判定必须两种都接受。
+    expect(isSilkBytes(prefixed.subarray(1))).toBe(true);
+    expect(isSilkBytes(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]))).toBe(false);
+    expect(isSilkBytes(new Uint8Array(4))).toBe(false);
   });
 });

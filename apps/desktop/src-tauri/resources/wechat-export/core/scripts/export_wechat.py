@@ -586,6 +586,10 @@ class LocalAccount:
                             if re.fullmatch(r"message_\d+\.db", path.name))
         if not self.files:
             raise RuntimeError("未找到本机消息数据库")
+        # 4.x 的语音（以及部分图片/视频元数据）存在 media_<n>.db 里，不在文件缓存中。
+        # 只用于密钥扫描范围与语音读取，绝不参与会话表遍历，避免把媒体库当消息库解析。
+        self.media_files = sorted(path for path in (self.root / "message").glob("media_*.db")
+                                  if re.fullmatch(r"media_\d+\.db", path.name))
         self.contact_file = self.root / "contact" / "contact.db"
         self.keys = {}
         # 只去除客户端添加的设备后缀，不误删账号中的下划线。
@@ -593,7 +597,10 @@ class LocalAccount:
 
     def scoped_files(self, _directory):
         entries, salts = [], {}
-        paths = self.files + ([self.contact_file] if self.contact_file.is_file() else [])
+        # media_*.db 与 message_*.db 同属一个账号库族，密钥一致；纳入扫描范围后
+        # 才能解密读取 VoiceInfo.voice_data，否则语音只能一直记 missing。
+        paths = self.files + getattr(self, "media_files", []) \
+            + ([self.contact_file] if self.contact_file.is_file() else [])
         for path in paths:
             if path.stat().st_size < PAGE:
                 continue
@@ -681,6 +688,48 @@ class LocalAccount:
         return contacts, catalog, unknown
 
 
+def collect_voice_blobs(account: "LocalAccount", on_event: EventCallback = None) -> dict:
+    """从 media_*.db 的 VoiceInfo 读出语音原始 SILK 字节（只在内存里流转）。
+
+    微信 4.x 的语音不像图片/视频那样落成缓存文件，只存在 media_<n>.db 的
+    VoiceInfo.voice_data 里；VoiceInfo 与消息行之间没有外键，只有
+    (chat_name_id -> Name2Id.user_name, local_id, create_time) 三项同时相等
+    才能认定是同一条消息。这里只按这个三元组建索引，任何一项缺失就不收录，
+    绝不按顺序或体积猜配。
+
+    media_<n>.db 与 message_<n>.db 的序号并不对应（实测 media_0 存的是
+    message_3 里的语音），所以必须遍历全部 media_*.db。
+    """
+    blobs: dict[tuple[str, int, int], bytes] = {}
+    for path in getattr(account, "media_files", []):
+        try:
+            if path.stat().st_size < PAGE:
+                continue
+            with account.database(path) as con:
+                tables = {row[0] for row in con.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "VoiceInfo" not in tables:
+                    continue
+                names: dict[int, str] = {}
+                if "Name2Id" in tables:
+                    for row in con.execute("SELECT rowid, user_name FROM Name2Id"):
+                        names[int(row[0])] = str(row[1] or "")
+                for row in con.execute(
+                        "SELECT chat_name_id, local_id, create_time, voice_data FROM VoiceInfo"):
+                    username = names.get(int(row["chat_name_id"] or 0), "")
+                    payload = row["voice_data"]
+                    if not username or not isinstance(payload, (bytes, bytearray)):
+                        continue
+                    if len(payload) < 16:
+                        continue
+                    blobs[(username, int(row["local_id"]), int(row["create_time"]))] = bytes(payload)
+        except (OSError, ValueError, RuntimeError, sqlite3.Error):
+            # 单个分片读不出来不影响其它分片；缺失的语音最终如实记为 missing。
+            continue
+    emit(on_event, "voice_blobs_ready", {"voices": len(blobs)})
+    return blobs
+
+
 def message_owner_key(item: dict) -> str:
     return f"{item.get('chat_username', TARGET)}|{item['source_database']}|{item['local_id']}"
 
@@ -716,12 +765,24 @@ def save_chat(chat: dict, output: list[dict], shard_report: list[dict], since: i
               until: int, output_root: Path, contacts_available: bool,
               on_event: EventCallback = None, include_media: bool = False,
               media_kinds: set[str] | None = None, strict_media: bool = False,
-              account_root: Path | None = None) -> dict:
+              account_root: Path | None = None,
+              voice_blobs: dict | None = None) -> dict:
     unique = deduplicate_messages(output)
     # 内存里的媒体线索先取走，绝不会进入最终 JSON / TXT。
     hints: list[dict] = []
     for item in unique:
         hints.extend(item.pop("_media_hints", []))
+    # 语音 BLOB 只按 (会话, local_id, create_time) 三元组精确挂到对应线索上；
+    # 三项任一不符就保持缺失，交给 collect_media 如实记 missing。
+    if voice_blobs:
+        for hint in hints:
+            if hint.get("kind") != "voice":
+                continue
+            key = (str(hint.get("chat_username") or ""),
+                   int(hint.get("local_id") or 0), int(hint.get("timestamp") or 0))
+            payload = voice_blobs.get(key)
+            if payload:
+                hint["voice_blob"] = payload
     media_summary = None
     metadata = {
         "chat": chat["name"], "chat_username": chat["username"], "chat_type": chat["type"],
@@ -906,10 +967,14 @@ def export(since: int, until: int, output_root: Path, db_dir: Path | None = None
 
         # 全量/增量/补盲模式下，不为「本轮没有任何消息」的会话产出空目录。
         skip_empty = all_chats or resume or bool(message_keywords)
+        # 语音只在明确要导语音时才去读 media_*.db：解密整库有成本，没必要每次付。
+        voice_blobs: dict = {}
+        if include_media and (media_kinds is None or "voice" in media_kinds):
+            voice_blobs = collect_voice_blobs(account, on_event)
         results = [
             save_chat(chat, output[chat["username"]], reports[chat["username"]], since, until,
                       output_root, account.contact_file.is_file(), on_event, include_media,
-                      media_kinds, strict_media, account.root.parent)
+                      media_kinds, strict_media, account.root.parent, voice_blobs)
             for chat in selected
             if not (skip_empty and not output[chat["username"]])
         ]

@@ -168,10 +168,15 @@ def verify_container(data: bytes, fmt: str, allow_opaque: bool = False) -> bool:
 
 
 def normalize_bytes(data: bytes, fmt: str, ext: str) -> tuple[bytes, str, str]:
-    """规范化容器；PK 家族按展示名细化扩展名，SILK 剥掉前缀字节。"""
+    """规范化容器；PK 家族按展示名细化扩展名。
+
+    SILK 必须保持原始字节：微信语音的 ``\\x02#!SILK_V3`` 头里，那个 0x02 是
+    SILK v3 容器规范的头部长度标记，不是微信额外加的前缀。剥掉之后
+    silk-wasm / 官方解码器一律报 silk decoding failure，导出的文件也就放不出声。
+    这里只统一扩展名与格式名，字节原样保留。
+    """
     if fmt in {"silk", "silk_prefixed"}:
-        plain = data[1:] if fmt == "silk_prefixed" and data[1:10] == b"#!SILK_V3" else data
-        return plain, ".silk", "silk"
+        return data, ".silk", "silk"
     return data, ext, fmt
 
 
@@ -888,6 +893,33 @@ def find_video_poster(path: Path, hint: dict, v4=None, plain: bytes = b"") -> Pa
 # 提取主流程
 # ---------------------------------------------------------------------------
 
+def write_embedded_voice(hint: dict, number: int, media_dir: Path) -> dict | None:
+    """把 media_*.db 内嵌的语音 BLOB 原样写成 .silk；返回落盘信息或 None。
+
+    微信 4.x 的语音不像图片/视频那样留缓存文件，只存在 media_<n>.db 的
+    VoiceInfo.voice_data 里。调用方（export_wechat.collect_voice_blobs）已经按
+    (会话, local_id, create_time) 三元组严格匹配过，这里只做容器校验。
+
+    字节原样写出，不剥 0x02 头——那是 SILK v3 规范的一部分，前端 silk-wasm
+    正是靠它定位帧序列。
+    """
+    payload = hint.get("voice_blob")
+    if not isinstance(payload, (bytes, bytearray)) or len(payload) < 16:
+        return None
+    raw = bytes(payload)
+    if raw[:9] != b"#!SILK_V3" and raw[1:10] != b"#!SILK_V3":
+        return None
+    digest = hashlib.sha256(raw).hexdigest()
+    name = f"{number:04d}_{digest[:12]}.silk"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    target = media_dir / name
+    # name 完全由程序生成；再次确认它不会逃出目标目录。
+    if target.parent.resolve() != media_dir.resolve():
+        return None
+    target.write_bytes(raw)
+    return {"relative_path": f"media/{name}", "sha256": digest, "bytes": len(raw)}
+
+
 def collect_media(account_root: Path, media_dir: Path, hints: list[dict], kinds: set[str],
                   on_event=None, v4=None, files_dir: Path | None = None) -> tuple[dict, dict[str, list[dict]]]:
     """把本机已缓存的媒体写入 media_dir / files_dir；返回汇总与按消息分组的结果。
@@ -939,6 +971,20 @@ def collect_media(account_root: Path, media_dir: Path, hints: list[dict], kinds:
         digest_index = build_content_md5_index(files, on_event, v4)
 
     for number, hint in enumerate(eligible, 1):
+        # 语音优先走内嵌 BLOB：微信 4.x 的语音根本不在文件缓存里，
+        # 走文件索引必然 missing。BLOB 已在 export_wechat 里按三元组严格匹配过。
+        if hint.get("kind") == "voice" and hint.get("voice_blob"):
+            written = write_embedded_voice(hint, number, media_dir)
+            if written is not None:
+                record(hint, "exported", format="silk", decoder="db-voice-blob",
+                       display_name=hint["display_name"],
+                       note="语音直接存于本机消息库（media_*.db），已原样导出；"
+                            "软件内本地解码播放，并可一键转文字",
+                       **written)
+                if on_event is not None and number % 25 == 0:
+                    on_event("media_progress", {"done": number, "total": len(eligible),
+                                                "exported": counters["exported"]})
+                continue
         # 文件名 token 命中 + 内容 md5 精确命中合并去重；后者是 4.x 的关键回退。
         named = find_candidates(hint, index)
         by_content = find_by_content_md5(hint, digest_index)
@@ -1116,6 +1162,8 @@ def _summary(enabled: bool, counters: dict, by_kind: dict, reasons: dict, media_
                             and files_dir.is_dir() and any(files_dir.iterdir()) else None),
         "note": ("仅提取本机已缓存且通过完整性校验的文件；微信 4.x 媒体密钥在本机判定式推导、"
                  "只在内存中使用，wxgf 多帧动图可转完整 GIF / APNG 动画、静态图转 JPEG 首帧；"
+                 "语音直接取自本机消息库 media_*.db 的 VoiceInfo（微信不落文件缓存），"
+                 "按会话 + local_id + 时间戳三元组精确匹配后原样导出为 .silk；"
                  "原图未下载但本机仅有缩略图时，严格校验后导出并标注 thumbnail，绝不冒充原图；"
                  "本机完全没有缓存时明确记为 missing，不联网补齐；密钥与 CDN 线索不写入任何输出文件。"),
     }

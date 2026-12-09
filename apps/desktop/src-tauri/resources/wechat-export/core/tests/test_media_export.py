@@ -134,12 +134,14 @@ def test_damaged_container_is_never_accepted():
     assert media.decode_plain(truncated) is None
 
 
-def test_prefixed_silk_is_normalized_to_plain_silk():
+def test_prefixed_silk_keeps_its_container_header():
+    # 0x02 是 SILK v3 规范的头部长度标记，不是多余前缀；剥掉后解码器会直接失败，
+    # 所以规范化只统一扩展名/格式名，字节必须原样保留。
     prefixed = b"\x02" + SILK
     ext, fmt = media.identify_format(prefixed)
     assert fmt == "silk_prefixed"
     plain, new_ext, new_fmt = media.normalize_bytes(prefixed, fmt, ext)
-    assert plain == SILK and new_ext == ".silk" and new_fmt == "silk"
+    assert plain == prefixed and new_ext == ".silk" and new_fmt == "silk"
 
 
 def test_zip_family_extension_uses_display_name_only_as_text():
@@ -676,3 +678,66 @@ def test_verify_media_files_accepts_files_directory(tmp_path):
             [{"media": [{**entry, "relative_path": "other/0001_abcd.pdf"}]}],
             {"exported": 1},
         )
+
+
+# ---------------------------------------------------------------------------
+# 4.x 语音：只存在 media_*.db 的 VoiceInfo.voice_data，没有文件缓存
+# ---------------------------------------------------------------------------
+
+def test_collect_media_writes_embedded_voice_blob_verbatim(tmp_path):
+    """BLOB 必须原样落盘：0x02 是 SILK v3 的头部标记，剥掉就解不出声。"""
+    root = build_account(tmp_path)
+    hint = make_hint("voice", MD5_B, "voice-owner")
+    hint["voice_blob"] = b"\x02" + SILK
+    summary, by_owner = media.collect_media(
+        root, tmp_path / "session" / "media", [hint], {"voice"})
+    assert summary["exported"] == 1 and summary["missing"] == 0
+    entry = by_owner["voice-owner"][0]
+    assert entry["format"] == "silk" and entry["decoder"] == "db-voice-blob"
+    written = (tmp_path / "session" / entry["relative_path"]).read_bytes()
+    assert written == b"\x02" + SILK
+    assert hashlib.sha256(written).hexdigest() == entry["sha256"]
+
+
+def test_embedded_voice_blob_without_silk_header_is_not_written(tmp_path):
+    """容器头不对就不落盘，如实记 missing，绝不把坏数据当语音导出。"""
+    root = build_account(tmp_path)
+    hint = make_hint("voice", MD5_B, "voice-bad")
+    hint["voice_blob"] = b"not-a-silk-stream"
+    summary, by_owner = media.collect_media(
+        root, tmp_path / "session" / "media", [hint], {"voice"})
+    assert summary["exported"] == 0
+    assert by_owner["voice-bad"][0]["status"] == "missing"
+    assert not list((tmp_path / "session" / "media").glob("*.silk"))
+
+
+def test_collect_voice_blobs_requires_chat_local_id_and_time_to_match(tmp_path):
+    """VoiceInfo 与消息行没有外键，只有三元组全等才认；缺一项就丢弃。"""
+    import contextlib
+
+    db = tmp_path / "media_0.db"
+    db.write_bytes(b"\x00" * 5000)  # 只要够 PAGE 大小，内容由 fake database 提供
+
+    @contextlib.contextmanager
+    def fake_database(_path):
+        con = sqlite3.connect(":memory:")
+        con.row_factory = sqlite3.Row
+        con.execute("CREATE TABLE Name2Id (user_name TEXT)")
+        con.executemany("INSERT INTO Name2Id (user_name) VALUES (?)",
+                        [("wxid_a",), ("123@chatroom",)])
+        con.execute("CREATE TABLE VoiceInfo (chat_name_id INTEGER, create_time INTEGER,"
+                    " local_id INTEGER, svr_id INTEGER, voice_data BLOB, data_index TEXT)")
+        con.executemany("INSERT INTO VoiceInfo VALUES (?,?,?,?,?,?)", [
+            (1, 100, 7, 1, b"\x02" + SILK, "0"),   # 正常：单聊
+            (2, 100, 7, 2, b"\x02" + SILK, "0"),   # 正常：群聊，同一 local_id 不冲突
+            (9, 100, 7, 3, b"\x02" + SILK, "0"),   # chat_name_id 查不到用户名 -> 丢弃
+            (1, 200, 8, 4, b"", "0"),              # 空 BLOB -> 丢弃
+        ])
+        try:
+            yield con
+        finally:
+            con.close()
+
+    account = SimpleNamespace(media_files=[db], database=fake_database)
+    blobs = target.collect_voice_blobs(account)
+    assert set(blobs) == {("wxid_a", 7, 100), ("123@chatroom", 7, 100)}
