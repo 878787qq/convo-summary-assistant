@@ -52,6 +52,7 @@ import {
   saveFetchCategories,
   type FetchCategoryPrefs
 } from '../services/wechatFetchCategories';
+import { loadFetchOptions, saveFetchOptions } from '../services/wechatFetchOptions';
 import { fetchProgress } from '../services/wechatFetchProgress';
 
 export interface FetchImportSummary {
@@ -124,7 +125,7 @@ export default function WeChatFetchDialog({
   const [range, setRange] = useState<RangeMode>('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
-  const [includeMedia, setIncludeMedia] = useState(false);
+  const [includeMedia, setIncludeMedia] = useState(() => loadFetchOptions().includeMedia);
   const [consented, setConsented] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -143,6 +144,10 @@ export default function WeChatFetchDialog({
   useEffect(() => {
     saveFetchCategories(prefs);
   }, [prefs]);
+
+  useEffect(() => {
+    saveFetchOptions({ includeMedia });
+  }, [includeMedia]);
 
   useEffect(() => {
     if (!open) return;
