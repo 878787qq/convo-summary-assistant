@@ -253,6 +253,22 @@ fn sidecar_script(app: &AppHandle) -> Result<PathBuf, String> {
     if let Ok(resource_dir) = app.path().resource_dir() {
         candidates.push(resource_dir.join("sidecars").join("asr").join("transcribe.py"));
         candidates.push(resource_dir.join("asr").join("transcribe.py"));
+        candidates.push(
+            resource_dir
+                .join("resources")
+                .join("sidecars")
+                .join("asr")
+                .join("transcribe.py"),
+        );
+        // `tauri.conf.json` 里 `../../../sidecars/**/*` 是越界资源，Tauri 会把
+        // 每级 `..` 映射成一个 `_up_` 目录，落盘成 `_up_/_up_/_up_/sidecars/...`。
+        // 层级数等于相对 src-tauri 的深度，以后工程结构一调就会变，所以按
+        // 1..=4 层全试一遍，不写死。
+        let mut up = resource_dir.clone();
+        for _ in 0..4 {
+            up = up.join("_up_");
+            candidates.push(up.join("sidecars").join("asr").join("transcribe.py"));
+        }
     }
     if let Ok(mut current) = std::env::current_dir() {
         for _ in 0..6 {
@@ -277,12 +293,13 @@ fn ffmpeg_path(app: &AppHandle) -> Result<PathBuf, String> {
         candidates.push(PathBuf::from(overridden));
     }
     if let Ok(resource_dir) = app.path().resource_dir() {
-        let bundled = resource_dir
-            .join("wechat-export")
-            .join("core")
-            .join("bin");
-        candidates.push(bundled.join("ffmpeg.exe"));
-        candidates.push(bundled.join("ffmpeg"));
+        // `resources/wechat-export/**/*` 是包内相对路径，打包后多一层 `resources/`；
+        // 开发态和旧版本可能没有这一层，两种都试。
+        for base in [resource_dir.clone(), resource_dir.join("resources")] {
+            let bundled = base.join("wechat-export").join("core").join("bin");
+            candidates.push(bundled.join("ffmpeg.exe"));
+            candidates.push(bundled.join("ffmpeg"));
+        }
     }
     // 开发态：从 src-tauri 目录逐级向上找资源目录。
     if let Ok(mut current) = std::env::current_dir() {
@@ -335,12 +352,10 @@ fn python_candidates(app: &AppHandle) -> Vec<PathBuf> {
         out.push(shared);
     }
     if let Ok(resource_dir) = app.path().resource_dir() {
-        out.push(
-            resource_dir
-                .join("wechat-export")
-                .join("python")
-                .join("python.exe"),
-        );
+        // 同 ffmpeg：打包后多一层 `resources/`，开发态没有。
+        for base in [resource_dir.clone(), resource_dir.join("resources")] {
+            out.push(base.join("wechat-export").join("python").join("python.exe"));
+        }
     }
     #[cfg(windows)]
     if let Some(listing) = where_listing("python.exe") {
