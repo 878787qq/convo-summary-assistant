@@ -49,8 +49,8 @@ export default function SourceImportPanel({ onImport, onBatchImport, defaultDire
   const [pickerError, setPickerError] = useState('');
   /** 多选：选中的导出目录路径，交给清单式确认弹窗。 */
   const [selected, setSelected] = useState<string[]>([]);
-  /** 每次点「选择录音文件」加一，转发给下方转写面板去弹系统对话框。 */
-  const [audioPickSignal, setAudioPickSignal] = useState(0);
+  /** 录音转写面板是否展开；与「选择导出目录」卡片同一套开关逻辑。 */
+  const [audioOpen, setAudioOpen] = useState(false);
   const desktop = isDesktopRuntime();
 
   const toggleSelected = (path: string) => {
@@ -203,18 +203,20 @@ export default function SourceImportPanel({ onImport, onBatchImport, defaultDire
         {desktop && (
           <button
             type="button"
-            onClick={() => setAudioPickSignal((value) => value + 1)}
-            className={`${glassCardClass} flex w-full items-center gap-3 border-dashed p-4 text-left transition hover:border-[#7C5CFF]/50 hover:bg-white/80`}
+            onClick={() => setAudioOpen((value) => !value)}
+            className={`${glassCardClass} flex w-full items-center gap-3 border-dashed p-4 text-left transition hover:border-[#7C5CFF]/50 hover:bg-white ${
+              audioOpen ? 'border-[#7C5CFF]/40' : ''
+            }`}
           >
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#7C5CFF]/10 text-[#7C5CFF]">
-              <FileAudio size={18} />
+              {audioOpen ? <X size={18} /> : <FileAudio size={18} />}
             </span>
-            <span className="min-w-0">
-              <span className="block text-sm font-medium text-[#1F2937]">选择录音文件</span>
-              <span className="block truncate text-xs text-[#9CA3AF]">
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-[#1F2937]">录音文件转写</p>
+              <p className="truncate text-xs text-[#9CA3AF]">
                 mp3 / m4a / wav 等，本机转成文字，不上传
-              </span>
-            </span>
+              </p>
+            </div>
           </button>
         )}
       </div>
@@ -322,6 +324,8 @@ export default function SourceImportPanel({ onImport, onBatchImport, defaultDire
         </div>
       )}
 
+      {desktop && audioOpen && <AudioTranscribePanel onImport={onImport} embedded />}
+
       <div className="mt-3 rounded-2xl border border-dashed border-[#4F6BFF]/25 bg-white/45 p-4">
         <div className="flex flex-wrap items-center gap-2">
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#2DD4BF]/12 text-[#0F766E]">
@@ -401,8 +405,6 @@ export default function SourceImportPanel({ onImport, onBatchImport, defaultDire
           <FileText size={13} /> 不会自动发送或外传
         </span>
       </div>
-
-      {desktop && <AudioTranscribePanel onImport={onImport} pickSignal={audioPickSignal} />}
     </section>
   );
 }

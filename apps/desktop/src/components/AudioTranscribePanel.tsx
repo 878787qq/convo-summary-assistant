@@ -2,12 +2,10 @@ import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
-  ChevronDown,
   Download,
   FileAudio,
   FolderOpen,
   Loader2,
-  Mic2,
   RotateCcw,
   Save,
   Trash2
@@ -37,8 +35,8 @@ import { isDesktopRuntime } from '../services/wechatExport';
 
 interface AudioTranscribePanelProps {
   onImport: (payload: ImportPayload) => void;
-  /** 外部（「选择录音文件」按钮）每加一次就打开一次系统文件对话框；0 表示还没触发过。 */
-  pickSignal?: number;
+  /** 嵌在「选择录音文件」卡片下方时传 true：不画自己的卡片壳和标题，展开收起交给父级。 */
+  embedded?: boolean;
 }
 
 /** 系统文件对话框只列这些扩展名；后端 ffmpeg 负责统一转 16 kHz 单声道。 */
@@ -47,9 +45,8 @@ const AUDIO_EXTENSIONS = ['mp3', 'm4a', 'wav', 'flac', 'ogg', 'amr', 'aac', 'wma
 const baseName = (value: string) => value.replace(/^.*[\\/]/, '');
 const withoutExtension = (value: string) => value.replace(/\.[^.]+$/, '');
 
-export default function AudioTranscribePanel({ onImport, pickSignal = 0 }: AudioTranscribePanelProps) {
+export default function AudioTranscribePanel({ onImport, embedded = false }: AudioTranscribePanelProps) {
   const [path, setPath] = useState('');
-  const [expanded, setExpanded] = useState(false);
   const [env, setEnv] = useState<AsrEnvironment | null>(null);
   const [progress, setProgress] = useState<AsrProgress | null>(null);
   const [segments, setSegments] = useState<AsrSegment[]>([]);
@@ -67,7 +64,6 @@ export default function AudioTranscribePanel({ onImport, pickSignal = 0 }: Audio
   const chooseFile = async () => {
     setError('');
     setNotice('');
-    setExpanded(true);
     try {
       const picked = await openFileDialog({
         multiple: false,
@@ -80,12 +76,6 @@ export default function AudioTranscribePanel({ onImport, pickSignal = 0 }: Audio
       setError(cause instanceof Error ? cause.message : '打开文件选择框失败，可直接在下方粘贴路径');
     }
   };
-
-  useEffect(() => {
-    if (pickSignal > 0) void chooseFile();
-    // 只响应外部点击信号；chooseFile 每次渲染都是新函数，不进依赖数组。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pickSignal]);
 
   useEffect(() => {
     if (!desktop) return;
@@ -280,30 +270,18 @@ export default function AudioTranscribePanel({ onImport, pickSignal = 0 }: Audio
     : busy ? 2 : 0;
 
   return (
-    <section className={`${glassCardClass} mt-3 p-4`}>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <button
-          type="button"
-          onClick={() => setExpanded((value) => !value)}
-          aria-expanded={expanded}
-          className="group flex min-w-0 items-center gap-2.5 text-left"
-        >
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#7C5CFF]/10 text-[#7C5CFF]">
-            <Mic2 size={16} />
-          </span>
-          <span className="min-w-0">
-            <span className="block text-sm font-medium text-[#1F2937]">录音文件转写</span>
-            <span className="mt-0.5 block truncate text-xs text-[#9CA3AF]">
-              {!expanded && path.trim()
-                ? baseName(path.trim())
-                : '选一段手机录音，本机转成文字，不上传、不联网'}
-            </span>
-          </span>
-          <ChevronDown
-            size={16}
-            className={`shrink-0 text-[#9CA3AF] transition-transform ${expanded ? 'rotate-180' : ''}`}
-          />
-        </button>
+    <div
+      className={
+        embedded
+          ? 'mt-3 rounded-2xl border border-[#7C5CFF]/20 bg-white/70 p-3'
+          : `${glassCardClass} mt-3 p-4`
+      }
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="flex min-w-0 items-center gap-1.5 text-[11px] text-[#6B7280]">
+          <FileAudio size={12} className="shrink-0 text-[#7C5CFF]" />
+          <span className="truncate">{path.trim() ? baseName(path.trim()) : '还没有选择录音文件'}</span>
+        </p>
         <span
           className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
             env?.ready
@@ -316,8 +294,6 @@ export default function AudioTranscribePanel({ onImport, pickSignal = 0 }: Audio
         </span>
       </div>
 
-      {expanded && (
-        <>
       {env && missing.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-[#F59E0B]/25 bg-[#FFFBEB]/70 px-3 py-2">
           <p className="flex-1 text-[11px] leading-5 text-[#92400E]">
@@ -512,8 +488,6 @@ export default function AudioTranscribePanel({ onImport, pickSignal = 0 }: Audio
           <Trash2 size={14} /> 清理转写缓存
         </button>
       </div>
-        </>
-      )}
-    </section>
+    </div>
   );
 }
