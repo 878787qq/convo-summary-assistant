@@ -3,23 +3,18 @@ import {
   AlertCircle,
   CheckCircle2,
   FileAudio,
-  FileText,
   FolderOpen,
-  Images,
   ListChecks,
   Loader2,
   ShieldCheck,
-  Sparkles,
   Upload,
   X
 } from 'lucide-react';
-import { glassCardClass, ghostButtonClass, inputClass, primaryButtonClass } from '@convo/ui';
+import { glassCardClass, primaryButtonClass } from '@convo/ui';
 import { MEDIA_FILE_ACCEPT, type ImportPayload } from '../services/importService';
 import {
-  bundleToImportPayload,
   filesToImportPayload,
   listExportDirectories,
-  readExportBundle,
   type ExportDirectoryInfo
 } from '../services/importBundle';
 import { isDesktopRuntime } from '../services/wechatExport';
@@ -29,17 +24,12 @@ interface SourceImportPanelProps {
   onImport: (payload: ImportPayload) => void;
   /** 目录多选后统一进入「清单式确认 + 执行队列」。 */
   onBatchImport?: (paths: string[]) => void;
-  /** 从微信导出结果跳转过来时可预填目录。 */
-  defaultDirectory?: string;
 }
 
 const TEXT_ACCEPT = '.txt,.json,.md,.mp3,.wav,.m4a';
 
-export default function SourceImportPanel({ onImport, onBatchImport, defaultDirectory = '' }: SourceImportPanelProps) {
-  const [text, setText] = useState('');
-  const [title, setTitle] = useState('');
+export default function SourceImportPanel({ onImport, onBatchImport }: SourceImportPanelProps) {
   const [fileName, setFileName] = useState('');
-  const [directory, setDirectory] = useState(defaultDirectory);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -63,17 +53,6 @@ export default function SourceImportPanel({ onImport, onBatchImport, defaultDire
     if (selected.length === 0) return;
     setPickerOpen(false);
     onBatchImport?.(selected);
-  };
-
-  const submitText = () => {
-    if (!text.trim()) return;
-    onImport({
-      title: title.trim() || '手动粘贴会话',
-      text,
-      sourceType: 'manual-paste'
-    });
-    setText('');
-    setTitle('');
   };
 
   const handleFiles = async (files: File[]) => {
@@ -111,7 +90,7 @@ export default function SourceImportPanel({ onImport, onBatchImport, defaultDire
       const list = await listExportDirectories();
       setDirectories(list);
       if (list.length === 0) {
-        setPickerError('没有找到导出目录。可先在「微信本机导出」导出一次，或在下方直接粘贴目录路径。');
+        setPickerError('没有找到导出目录。可先在「微信本机导出」导出一次，再回来选择。');
       }
     } catch (cause) {
       setPickerError(cause instanceof Error ? cause.message : '读取导出目录列表失败');
@@ -120,35 +99,12 @@ export default function SourceImportPanel({ onImport, onBatchImport, defaultDire
     }
   };
 
-  const handleDirectory = async (override?: string) => {
-    const target = (override ?? directory).trim();
-    if (!target) {
-      setError('请先填写导出目录路径');
-      return;
-    }
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      const bundle = await readExportBundle(target);
-      // 回写实际解析到的路径，避免界面停留在错误的重定向盘符上。
-      setDirectory(bundle.directory);
-      setNotice(`已读取 ${bundle.fileName} 与 ${bundle.media.length} 个媒体文件，等待确认导入。`);
-      setPickerOpen(false);
-      onImport(bundleToImportPayload(bundle));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '读取导出目录失败');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <section className={`${glassCardClass} p-5`}>
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold text-[#1F2937]">导入新内容</h2>
-          <p className="mt-1 text-sm text-[#9CA3AF]">粘贴聊天记录，或导入导出文件、录音与本地媒体附件</p>
+          <p className="mt-1 text-sm text-[#9CA3AF]">导入微信导出目录、录音文件，或本地聊天记录与媒体附件</p>
         </div>
         <span className="inline-flex items-center gap-1.5 rounded-full bg-[#16A34A]/10 px-2.5 py-1 text-xs font-medium text-[#16A34A]">
           <ShieldCheck size={13} /> 本地处理
@@ -326,85 +282,16 @@ export default function SourceImportPanel({ onImport, onBatchImport, defaultDire
 
       {desktop && audioOpen && <AudioTranscribePanel onImport={onImport} embedded />}
 
-      <div className="mt-3 rounded-2xl border border-dashed border-[#4F6BFF]/25 bg-white/45 p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#2DD4BF]/12 text-[#0F766E]">
-            <Images size={16} />
-          </span>
-          <p className="text-sm font-medium text-[#1F2937]">按目录路径导入（含 media/ 与 files/ 里的附件）</p>
-        </div>
-        <p className="mt-2 text-xs leading-5 text-[#6B7280]">
-          粘贴「微信本机导出」生成的会话目录路径，一次性读入聊天记录与同目录 media/（图片音视频）、files/（docx/pdf/xlsx 等文档）下已通过校验的附件；
-          时间轴会直接显示表情包和图片，摘要也会列出媒体引用。
+      {notice && (
+        <p className="mt-3 flex items-center gap-1.5 text-xs text-[#16A34A]">
+          <CheckCircle2 size={13} /> {notice}
         </p>
-        <p className="mt-1 text-[11px] leading-5 text-[#9CA3AF]">
-          本机「文档」被系统重定向到其它盘时，Windows 文件对话框会报「位置不可用」；桌面端已改用上方的应用内目录选择。
-          粘贴路径时盘符写错、或复制的是文件地址，都会自动纠正。
+      )}
+      {error && (
+        <p className="mt-3 flex items-center gap-1.5 text-xs text-[#B91C1C]">
+          <AlertCircle size={13} /> {error}
         </p>
-        <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-          <input
-            className={`${inputClass} flex-1 text-xs`}
-            value={directory}
-            onChange={(event) => setDirectory(event.target.value)}
-            placeholder={desktop
-              ? '例如：C:\\Users\\...\\Documents\\WeChat Exports\\源宝今天吃什么_...'
-              : '目录导入仅桌面客户端可用'}
-            aria-label="微信导出目录路径"
-            disabled={!desktop || busy}
-          />
-          <button
-            type="button"
-            className={ghostButtonClass}
-            onClick={() => void handleDirectory()}
-            disabled={!desktop || busy || !directory.trim()}
-          >
-            <FolderOpen size={16} /> {busy ? '读取中…' : '读取目录并导入'}
-          </button>
-        </div>
-        <p className="mt-2 text-[11px] leading-5 text-[#9CA3AF]">
-          只在本机读取该目录及 media/、files/ 一层，不递归、不联网、不上传；媒体文件保存在本机媒体库，
-          不会写进聊天正文、同步包或文本备份。云端未下载的附件仍会标为「本机缺失」。
-        </p>
-        {notice && (
-          <p className="mt-2 flex items-center gap-1.5 text-xs text-[#16A34A]">
-            <CheckCircle2 size={13} /> {notice}
-          </p>
-        )}
-        {error && (
-          <p className="mt-2 flex items-center gap-1.5 text-xs text-[#B91C1C]">
-            <AlertCircle size={13} /> {error}
-          </p>
-        )}
-      </div>
-
-      <div className="mt-4 space-y-3">
-        <input
-          className={inputClass}
-          value={title}
-          onChange={(event) => setTitle(event.target.value)}
-          placeholder="给这段会话起个名字，例如：客户续约沟通"
-          aria-label="会话标题"
-        />
-        <textarea
-          className={`${inputClass} min-h-[132px] resize-y leading-6`}
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          placeholder={'林经理：我们决定续约一年，费用金额 128000 元。\n我：好的，我明天负责整理发票信息。'}
-          aria-label="聊天内容"
-        />
-      </div>
-
-      <div className="mt-4 flex flex-wrap items-center gap-3">
-        <button type="button" className={primaryButtonClass} onClick={submitText} disabled={!text.trim() || busy}>
-          <Sparkles size={16} /> 生成摘要
-        </button>
-        <button type="button" className={ghostButtonClass} onClick={() => setText('')} disabled={!text}>
-          清空内容
-        </button>
-        <span className="flex items-center gap-1.5 text-xs text-[#9CA3AF]">
-          <FileText size={13} /> 不会自动发送或外传
-        </span>
-      </div>
+      )}
     </section>
   );
 }
