@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
   Download,
   FileAudio,
   FolderOpen,
@@ -11,6 +12,7 @@ import {
   Save,
   Trash2
 } from 'lucide-react';
+import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import { glassCardClass, ghostButtonClass, inputClass, primaryButtonClass } from '@convo/ui';
 import type { ImportPayload } from '../services/importService';
 import {
@@ -35,13 +37,19 @@ import { isDesktopRuntime } from '../services/wechatExport';
 
 interface AudioTranscribePanelProps {
   onImport: (payload: ImportPayload) => void;
+  /** 外部（「选择录音文件」按钮）每加一次就打开一次系统文件对话框；0 表示还没触发过。 */
+  pickSignal?: number;
 }
+
+/** 系统文件对话框只列这些扩展名；后端 ffmpeg 负责统一转 16 kHz 单声道。 */
+const AUDIO_EXTENSIONS = ['mp3', 'm4a', 'wav', 'flac', 'ogg', 'amr', 'aac', 'wma', 'opus', 'mp4', 'mov', 'silk'];
 
 const baseName = (value: string) => value.replace(/^.*[\\/]/, '');
 const withoutExtension = (value: string) => value.replace(/\.[^.]+$/, '');
 
-export default function AudioTranscribePanel({ onImport }: AudioTranscribePanelProps) {
+export default function AudioTranscribePanel({ onImport, pickSignal = 0 }: AudioTranscribePanelProps) {
   const [path, setPath] = useState('');
+  const [expanded, setExpanded] = useState(false);
   const [env, setEnv] = useState<AsrEnvironment | null>(null);
   const [progress, setProgress] = useState<AsrProgress | null>(null);
   const [segments, setSegments] = useState<AsrSegment[]>([]);
@@ -54,6 +62,30 @@ export default function AudioTranscribePanel({ onImport }: AudioTranscribePanelP
   const [dirDraft, setDirDraft] = useState('');
   const [savingDir, setSavingDir] = useState(false);
   const desktop = isDesktopRuntime();
+
+  /** 系统原生文件对话框；用户取消时返回 null，不动已有选择。 */
+  const chooseFile = async () => {
+    setError('');
+    setNotice('');
+    setExpanded(true);
+    try {
+      const picked = await openFileDialog({
+        multiple: false,
+        directory: false,
+        title: '选择录音文件',
+        filters: [{ name: '录音与音频', extensions: AUDIO_EXTENSIONS }]
+      });
+      if (typeof picked === 'string' && picked) setPath(picked);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '打开文件选择框失败，可直接在下方粘贴路径');
+    }
+  };
+
+  useEffect(() => {
+    if (pickSignal > 0) void chooseFile();
+    // 只响应外部点击信号；chooseFile 每次渲染都是新函数，不进依赖数组。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickSignal]);
 
   useEffect(() => {
     if (!desktop) return;
@@ -250,15 +282,28 @@ export default function AudioTranscribePanel({ onImport }: AudioTranscribePanelP
   return (
     <section className={`${glassCardClass} mt-3 p-4`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => setExpanded((value) => !value)}
+          aria-expanded={expanded}
+          className="group flex min-w-0 items-center gap-2.5 text-left"
+        >
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#7C5CFF]/10 text-[#7C5CFF]">
             <Mic2 size={16} />
           </span>
-          <div>
-            <h3 className="text-sm font-medium text-[#1F2937]">录音文件转写</h3>
-            <p className="mt-0.5 text-xs text-[#9CA3AF]">手机录的音放本机转写，不上传、不联网</p>
-          </div>
-        </div>
+          <span className="min-w-0">
+            <span className="block text-sm font-medium text-[#1F2937]">录音文件转写</span>
+            <span className="mt-0.5 block truncate text-xs text-[#9CA3AF]">
+              {!expanded && path.trim()
+                ? baseName(path.trim())
+                : '选一段手机录音，本机转成文字，不上传、不联网'}
+            </span>
+          </span>
+          <ChevronDown
+            size={16}
+            className={`shrink-0 text-[#9CA3AF] transition-transform ${expanded ? 'rotate-180' : ''}`}
+          />
+        </button>
         <span
           className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
             env?.ready
@@ -271,6 +316,8 @@ export default function AudioTranscribePanel({ onImport }: AudioTranscribePanelP
         </span>
       </div>
 
+      {expanded && (
+        <>
       {env && missing.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-[#F59E0B]/25 bg-[#FFFBEB]/70 px-3 py-2">
           <p className="flex-1 text-[11px] leading-5 text-[#92400E]">
@@ -347,10 +394,18 @@ export default function AudioTranscribePanel({ onImport }: AudioTranscribePanelP
           className={`${inputClass} flex-1 text-xs`}
           value={path}
           onChange={(event) => setPath(event.target.value)}
-          placeholder="粘贴录音文件路径，例如：D:\录音\会议记录.m4a"
+          placeholder="点「选择文件」，或直接粘贴路径：D:\录音\会议记录.m4a"
           aria-label="录音文件路径"
           disabled={!desktop || busy}
         />
+        <button
+          type="button"
+          className={ghostButtonClass}
+          onClick={() => void chooseFile()}
+          disabled={!desktop || busy}
+        >
+          <FolderOpen size={14} /> 选择文件
+        </button>
         <button
           type="button"
           className={primaryButtonClass}
@@ -457,6 +512,8 @@ export default function AudioTranscribePanel({ onImport }: AudioTranscribePanelP
           <Trash2 size={14} /> 清理转写缓存
         </button>
       </div>
+        </>
+      )}
     </section>
   );
 }

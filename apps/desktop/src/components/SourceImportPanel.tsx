@@ -49,6 +49,8 @@ export default function SourceImportPanel({ onImport, onBatchImport, defaultDire
   const [pickerError, setPickerError] = useState('');
   /** 多选：选中的导出目录路径，交给清单式确认弹窗。 */
   const [selected, setSelected] = useState<string[]>([]);
+  /** 每次点「选择录音文件」加一，转发给下方转写面板去弹系统对话框。 */
+  const [audioPickSignal, setAudioPickSignal] = useState(0);
   const desktop = isDesktopRuntime();
 
   const toggleSelected = (path: string) => {
@@ -198,15 +200,23 @@ export default function SourceImportPanel({ onImport, onBatchImport, defaultDire
             </div>
           </label>
         )}
-        <div className={`${glassCardClass} flex items-center gap-3 border-dashed p-4`}>
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#7C5CFF]/10 text-[#7C5CFF]">
-            <FileAudio size={18} />
-          </span>
-          <div>
-            <p className="text-sm font-medium text-[#1F2937]">手机录音</p>
-            <p className="text-xs text-[#9CA3AF]">在下方粘贴录音路径，本机转写为文字</p>
-          </div>
-        </div>
+        {desktop && (
+          <button
+            type="button"
+            onClick={() => setAudioPickSignal((value) => value + 1)}
+            className={`${glassCardClass} flex w-full items-center gap-3 border-dashed p-4 text-left transition hover:border-[#7C5CFF]/50 hover:bg-white/80`}
+          >
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#7C5CFF]/10 text-[#7C5CFF]">
+              <FileAudio size={18} />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-medium text-[#1F2937]">选择录音文件</span>
+              <span className="block truncate text-xs text-[#9CA3AF]">
+                mp3 / m4a / wav 等，本机转成文字，不上传
+              </span>
+            </span>
+          </button>
+        )}
       </div>
 
       {desktop && pickerOpen && (
@@ -392,7 +402,7 @@ export default function SourceImportPanel({ onImport, onBatchImport, defaultDire
         </span>
       </div>
 
-      {desktop && <AudioTranscribePanel onImport={onImport} />}
+      {desktop && <AudioTranscribePanel onImport={onImport} pickSignal={audioPickSignal} />}
     </section>
   );
 }

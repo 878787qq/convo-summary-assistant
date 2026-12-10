@@ -40,3 +40,5 @@ github-token
 
 # 本地 ASR 模型：体积 1GB+，从 HuggingFace 下载，不入库
 sidecars/asr/models/
+__pycache__/
+*.pyc

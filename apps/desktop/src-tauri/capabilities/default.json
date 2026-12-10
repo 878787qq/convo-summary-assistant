@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "桌面枢纽默认权限，包含更新检查与重启能力",
+  "description": "桌面枢纽默认权限，包含更新检查、重启与原生文件选择能力",
   "windows": ["main"],
-  "permissions": ["core:default", "updater:default", "process:default"]
+  "permissions": ["core:default", "updater:default", "process:default", "dialog:allow-open"]
 }

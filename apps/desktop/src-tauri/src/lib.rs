@@ -7,6 +7,9 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        // 录音文件选择用系统原生对话框（Win32 IFileDialog），不走 WebView2 的文件框，
+        // 避免「文档」被重定向到其它盘时 Chromium 记住的旧目录报「位置不可用」。
+        .plugin(tauri_plugin_dialog::init())
         .manage(commands::wechat_export::WeChatExportState::default())
         .manage(commands::wechat_bridge::WechatBridgeState::default())
         .manage(commands::sidecar::AsrState::default())
