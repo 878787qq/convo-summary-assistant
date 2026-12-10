@@ -321,3 +321,44 @@ JSON 与 TXT 两条路径均解析出 `total=6 / available=5 / missing=1`，分�
       `tsc --noEmit` 0 错误；三份 core 副本一致。
 - [ ] 真机确认（需用户主动触发）：导出一个带视频和其它附件的会话，确认媒体目录内文件齐全，
       在时间轴点击视频能用系统播放器打开，授权页显示统计并能打开目录 / 重新导入。
+
+## 新增：语音转写改用中文专用引擎（2026-12-10，川渝口音）
+
+### 为什么换
+
+用户对比截图显示：同一条 2 秒语音，微信自带转写是「我这边太卡了。」，本机 faster-whisper
+（large-v3-turbo）输出「我這邊才卡了」——既错字又出繁体。turbo 的解码器只有 4 层，
+对 1~3 秒的川渝口音短句经常把实词听错（「先吃饭」听成「去换」）。
+
+先确认过「借微信的转写」不可行，三条路全断：
+
+- `db_storage/message/media_*.db` 的 `VoiceInfo` 只有 `chat_name_id / create_time / local_id /
+  svr_id / voice_data / data_index`，没有转写文本列；
+- 语音消息行（`local_type=34`）所有字段里没有中文字符串，转写结果不落盘；
+- 客户端只带 `WeChatOcr.bin`，没有本地语音模型；转写由服务端完成，走加密私有协议。
+
+### 改了什么
+
+- `sidecars/asr/transcribe.py` 新增 `sherpa-onnx` 引擎（Paraformer 优先，SenseVoice 兜底），
+  `--engine auto|paraformer|sensevoice|whisper` 可显式指定；模型缺失时**不报错，自动回落 whisper**。
+- `resolve_engine` 的顺序是 Paraformer → SenseVoice → whisper，模型目录里没有对应文件夹就跳过。
+- 长音频按能量最低点切段（每段 ≤ 25 秒，切口不重叠不断档）；短语音整段一次解码。
+- 退化保护：输出不足每秒 1.2 字时（实测 1.9 秒语音被解成单个「我」）自动换另一个中文引擎重试，
+  两边都退化则保留原结果，不会把正常短语音判成空。
+- 补句末标点（Paraformer 不出标点）；whisper 路径加简体中文 `initial_prompt`，修繁体输出。
+- `requirements.txt` 增加 `sherpa-onnx>=1.12`。
+
+### 验证
+
+- 11 条真实微信语音（易丙君会话，含川渝口气）三引擎对照：
+  「我这边太卡了」「幺儿到家没」「你睡了没」「到你宿舍没得」由 Paraformer 正确识别，
+  「到屋哒」由 SenseVoice 正确识别——按整句取优，所以做了退化互备。
+- 单条耗时：whisper 8.0~9.2 秒 → Paraformer 1.6~2.6 秒。
+- `python sidecars/asr/test_transcribe.py` 25 passed（新增模型目录、引擎选择、退化判定、标点、切段用例）。
+- 便携版 `F:/Convo Insight\_up_\_up_\_up_\sidecars\asr\transcribe.py` 已同步，哈希与源码一致。
+
+### 已知限制
+
+- 川渝口音里 f/h、ch/q 的混读（「吃饭」→「换」）本地 228MB 模型仍会错，微信云端大模型才稳；
+  这类错误需要用户手工改字，不做无依据的自动替换。
+- 中文模型需用户自备：`<模型目录>/paraformer-zh/` 或 `sense-voice/`，各含 `model.int8.onnx` 与 `tokens.txt`。

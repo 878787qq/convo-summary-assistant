@@ -1,4 +1,7 @@
 faster-whisper==1.2.1
 requests>=2.31
+# sherpa-onnx 提供中文专用离线模型（Paraformer / SenseVoice），CPU 上比 whisper 快
+# 一个数量级，川渝口音的实词准确率也更高。不装它时脚本自动回落到 whisper。
+sherpa-onnx>=1.12
 # faster-whisper 1.x 的 utils.py 直接 import requests，但上游未声明该依赖。
 # 1.0.3 不认识 large-v3-turbo，必须用 1.2.1+。
