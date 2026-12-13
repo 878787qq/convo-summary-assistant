@@ -179,7 +179,8 @@ export default function AppShell({
         )}
       </aside>
 
-      <main className="min-h-screen pt-16 lg:pl-64">{children}</main>
+      {/* 侧栏是 w-72（18rem），主区左边距必须同宽，否则标题和卡片会缩进侧栏底下。 */}
+      <main className="min-h-screen pt-16 lg:pl-72">{children}</main>
     </div>
   );
 }
